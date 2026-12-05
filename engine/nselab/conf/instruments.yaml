@@ -1,0 +1,10 @@
+# Trading universe: NIFTY 50 only for now.
+# The index is traded as a NIFTY futures contract in lots, using the index price as a proxy
+# (the CSV has index bars, not futures bars). Check NSE's current lot size and update here.
+indices:
+  NIFTY: { name: "NIFTY 50", lot_size: 65, margin_pct: 12, csv: ["NIFTY 50", "NIFTY50", "NIFTY"] }
+
+equities: []
+
+equity_mis_leverage: 5
+tick_size: 0.05

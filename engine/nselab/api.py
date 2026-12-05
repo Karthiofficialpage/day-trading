@@ -1,0 +1,575 @@
+"""Local HTTP + WebSocket API for the web UI. Run: uv run uvicorn nselab.api:app --port 8765"""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import shutil
+import tempfile
+from dataclasses import fields
+
+import pandas as pd
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
+
+from . import instruments, jobs
+from .backtest import BacktestConfig, run_backtest
+from .broker.sim import OrderError, SimBroker, estimate
+from .config import RUNS_DIR
+from .data import store
+from .indicators import overlay
+from .metrics import daily_table, drawdown_series, group_trades, json_records, json_safe
+from .nse_calendar import HOLIDAYS, is_trading_day
+from .replay import ReplaySession, _t, hub
+from .sessions import TIMEFRAMES, resample, resample_daily
+from .strategy import REGISTRY, make
+
+app = FastAPI(title="NSE Strategy Lab engine")
+app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
+
+
+def _bars_json(df: pd.DataFrame) -> list[dict]:
+    return [{"time": _t(r.ts), "open": round(r.open, 2), "high": round(r.high, 2), "low": round(r.low, 2),
+             "close": round(r.close, 2),
+             "volume": int(r.volume)} for r in df.itertuples(index=False)]
+
+
+def _line_json(ts: pd.Series, s: pd.Series) -> list[dict]:
+    return [{"time": _t(t), "value": round(float(v), 2)} for t, v in zip(ts, s) if pd.notna(v)]
+
+
+@app.on_event("startup")
+def _auto_import():
+    """Pick up new or changed CSV files dropped into data/ (runs in the background)."""
+    from .data.csv_import import folder_files, import_folder
+    if any(f["symbol"] and not f["imported"] for f in folder_files()):
+        jobs.submit("import", import_folder, label="Import CSV files from data/")
+
+
+@app.get("/health")
+def health():
+    return {"ok": True}
+
+
+# ---------------- instruments & data ----------------
+@app.get("/instruments")
+def list_instruments():
+    out = []
+    for sym, ins in instruments.load_universe().items():
+        meta = store.read_meta(sym)["months"]
+        out.append({"symbol": sym, "name": ins.name, "display": ins.display, "kind": ins.kind,
+                    "lot_size": ins.lot_size, "margin_pct": ins.margin_pct, "tick": ins.tick,
+                    "has_data": bool(meta), "sources": sorted(set(meta.values())),
+                    "synthetic": "synthetic" in meta.values()})
+    return out
+
+
+@app.get("/calendar")
+def calendar():
+    return {"holidays": HOLIDAYS}
+
+
+@app.get("/data/status")
+def data_status():
+    from .data.csv_import import folder_files
+    rows = []
+    for sym in instruments.load_universe():
+        c = store.coverage(sym)
+        days = c["days"]
+        rows.append({"symbol": sym, "first": c["first"], "last": c["last"], "days": len(days),
+                     "full_days": sum(1 for n in days.values() if n >= 370), "bars": sum(days.values()),
+                     "months": c["months"]})
+    return {"symbols": rows, "files": folder_files()}
+
+
+@app.get("/data/coverage/{symbol}")
+def data_coverage(symbol: str, start: str = "2026-01-01", end: str | None = None):
+    end = end or dt.date.today().isoformat()
+    c = store.coverage(symbol)
+    return {"symbol": symbol, "days": c["days"], "gaps": store.gap_report(symbol, start, end)}
+
+
+class ImportIn(BaseModel):
+    force: bool = False
+
+
+@app.post("/data/import")
+def data_import(body: ImportIn):
+    from .data.csv_import import import_folder
+    return {"job": jobs.submit("import", lambda progress: import_folder(body.force, progress),
+                               label="Import CSV files from data/")}
+
+
+@app.post("/data/import-csv")
+async def import_csv(symbol: str = Form(...), file: UploadFile = File(...)):
+    from .data.csv_import import import_csv as imp
+    instruments.get(symbol)  # upload replaces this symbol's bars
+    with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
+        shutil.copyfileobj(file.file, tmp)
+    try:
+        n = imp(symbol, tmp.name, replace=True)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"rows": n}
+
+
+@app.get("/jobs")
+def list_jobs():
+    return jobs.recent()
+
+
+@app.get("/jobs/{jid}")
+def job(jid: str):
+    j = jobs.get(jid)
+    if not j:
+        raise HTTPException(404, "job not found")
+    return j
+
+
+# ---------------- charts ----------------
+@app.get("/bars/{symbol}")
+def bars(symbol: str, start: str | None = None, end: str | None = None, tf: str = "5m", indicators: str = ""):
+    """Candles + overlays. indicators="ema:20,vwap,supertrend"."""
+    try:
+        instruments.get(symbol)
+    except KeyError as e:
+        raise HTTPException(404, str(e))
+    if not start:
+        last = store.coverage(symbol)["last"]
+        if not last:
+            return {"symbol": symbol, "bars": [], "overlays": {}}
+        back = {"1m": 3, "3m": 7, "5m": 10, "10m": 20, "15m": 30, "30m": 60, "1h": 120, "D": 400}.get(tf, 10)
+        start = (dt.date.fromisoformat(last) - dt.timedelta(days=back)).isoformat()
+    df = store.load_bars(symbol, start, end)
+    if df.empty:
+        return {"symbol": symbol, "bars": [], "overlays": {}}
+    df = resample_daily(df) if tf == "D" else resample(df, TIMEFRAMES[tf])
+    ov = {}
+    for spec in filter(None, indicators.split(",")):
+        name, _, n = spec.partition(":")
+        try:
+            ov[spec] = _line_json(df["ts"], overlay(df, name, int(n) if n else None))
+        except KeyError:
+            pass
+    return {"symbol": symbol, "tf": tf, "bars": _bars_json(df), "overlays": ov}
+
+
+# ---------------- strategies & backtests ----------------
+@app.get("/strategies")
+def strategies():
+    return [c.describe() for c in REGISTRY.values()]
+
+
+class BacktestIn(BaseModel):
+    symbols: list[str]
+    strategy: str = "orb"
+    params: dict = {}
+    timeframe: str = "5m"
+    start: str = "2026-01-01"
+    end: str | None = None
+    sessions: str = "09:15-11:15,12:15-14:15"
+    capital: float = 100000
+    sizing: str = "risk_pct"
+    sizing_value: float = 1.0
+    product: str = "MIS"
+    slippage_pct: float = 0.01
+    flat_at_session_end: bool = True
+    squareoff_time: str = "15:20"
+    name: str = ""
+
+
+def _cfg(body: BacktestIn, **over) -> BacktestConfig:
+    d = body.model_dump()
+    d["end"] = d["end"] or dt.date.today().isoformat()
+    d.update(over)
+    names = {f.name for f in fields(BacktestConfig)}
+    return BacktestConfig(**{k: v for k, v in d.items() if k in names})
+
+
+@app.post("/backtest")
+def backtest(body: BacktestIn):
+    cfg = _cfg(body)
+    make(cfg.strategy, cfg.params)  # validate early
+    label = body.name or f"{REGISTRY[cfg.strategy].name} · {', '.join(cfg.symbols[:3])}"
+    return {"job": jobs.submit("backtest", lambda progress: run_backtest(cfg, progress), label=label)}
+
+
+class SweepIn(BaseModel):
+    base: BacktestIn
+    param: str
+    values: list
+
+
+@app.post("/sweep")
+def sweep(body: SweepIn):
+    """Run the same backtest for several values of one parameter (or of 'sessions'/'timeframe'/'strategy')."""
+    def work(progress):
+        ids = []
+        for i, v in enumerate(body.values):
+            progress(i, len(body.values), f"{body.param} = {v}")
+            if body.param in ("sessions", "timeframe", "strategy", "sizing_value", "capital"):
+                cfg = _cfg(body.base, **{body.param: v})
+            else:
+                cfg = _cfg(body.base, params={**body.base.params, body.param: v})
+            cfg.name = f"{body.base.name or cfg.strategy} [{body.param}={v}]"
+            ids.append(run_backtest(cfg))
+        return ids
+    return {"job": jobs.submit("sweep", work, label=f"sweep {body.param} × {len(body.values)}")}
+
+
+def _meta(rid: str) -> dict:
+    f = RUNS_DIR / rid / "meta.json"
+    if not f.exists():
+        raise HTTPException(404, "run not found")
+    return json.loads(f.read_text())
+
+
+def _trades(rid: str) -> pd.DataFrame:
+    f = RUNS_DIR / rid / "trades.parquet"
+    return pd.read_parquet(f) if f.exists() else pd.DataFrame()
+
+
+def _equity(rid: str) -> pd.DataFrame:
+    return pd.read_parquet(RUNS_DIR / rid / "equity.parquet")
+
+
+@app.get("/runs")
+def runs():
+    out = []
+    for d in sorted(RUNS_DIR.iterdir(), reverse=True):
+        if (d / "meta.json").exists():
+            m = json.loads((d / "meta.json").read_text())
+            c = m["config"]
+            out.append({"id": m["id"], "created": m["created"], "name": c.get("name") or "",
+                        "strategy": m["strategy"]["name"], "strategy_key": m["strategy"]["key"],
+                        "symbols": c["symbols"], "start": c["start"], "end": c["end"], "timeframe": c["timeframe"],
+                        "sessions": c["sessions"], "capital": c["capital"], "summary": m["summary"],
+                        "synthetic": bool(m.get("synthetic_symbols")), "source": m.get("source", "backtest")})
+    return out
+
+
+@app.get("/runs/{rid}")
+def run(rid: str):
+    m = _meta(rid)
+    t = _trades(rid)
+    if not t.empty:
+        t["month"] = pd.to_datetime(t["exit_ts"]).dt.strftime("%Y-%m")
+        t["weekday"] = pd.to_datetime(t["entry_ts"]).dt.day_name()
+        t["hour"] = pd.to_datetime(t["entry_ts"]).dt.strftime("%H:00")
+    m["groups"] = {k: group_trades(t, k) for k in
+                   ("session_label", "symbol", "direction", "exit_reason", "month", "weekday", "hour")}
+    return m
+
+
+@app.delete("/runs/{rid}")
+def delete_run(rid: str):
+    d = RUNS_DIR / rid
+    if not (d / "meta.json").exists():
+        raise HTTPException(404, "run not found")
+    shutil.rmtree(d)
+    return {"ok": True}
+
+
+@app.get("/runs/{rid}/daily")
+def run_daily(rid: str):
+    m = _meta(rid)
+    d = daily_table(_trades(rid), _equity(rid), m["config"]["capital"])
+    d["date"] = d["date"].map(lambda x: x.isoformat())
+    return json_records(d)
+
+
+@app.get("/runs/{rid}/trades")
+def run_trades(rid: str, start: str | None = None, end: str | None = None):
+    t = _trades(rid)
+    if t.empty:
+        return []
+    if start:
+        t = t[t["entry_ts"] >= start]
+    if end:
+        t = t[t["entry_ts"] < (pd.Timestamp(end) + pd.Timedelta(days=1)).isoformat()]
+    return json_safe(t)
+
+
+@app.get("/runs/{rid}/equity")
+def run_equity(rid: str):
+    """Daily close equity + drawdown (minute data stays server side)."""
+    eq = _equity(rid)
+    if eq.empty:
+        return []
+    daily = eq.groupby(eq["ts"].dt.date).last().reset_index(drop=True)
+    dd = drawdown_series(daily)
+    dd["date"] = dd["ts"].dt.strftime("%Y-%m-%d")
+    return json_records(dd[["date", "equity", "drawdown"]])
+
+
+@app.get("/runs/{rid}/intraday")
+def run_intraday(rid: str, start: str, end: str, step: int = 5):
+    """Per-day intraday P&L curves (every `step` minutes) for sparklines."""
+    eq = _equity(rid)
+    cap = float(_meta(rid)["config"]["capital"])
+    out = {}
+    prev = cap
+    for d, g in eq.groupby(eq["ts"].dt.strftime("%Y-%m-%d")):
+        if start <= d <= end:
+            out[d] = [round(float(v) - prev, 2) for v in g["equity"].iloc[::step]] + [round(float(g["equity"].iloc[-1]) - prev, 2)]
+        prev = float(g["equity"].iloc[-1])
+    return out
+
+
+@app.get("/snapshot")
+def snapshot(symbols: str = "NIFTY"):
+    """Last close and day change from stored data (top-bar tickers when no replay is running)."""
+    out = {}
+    for s in symbols.split(","):
+        last = store.coverage(s)["last"]
+        if not last:
+            continue
+        df = store.load_bars(s, (dt.date.fromisoformat(last) - dt.timedelta(days=7)).isoformat(), last)
+        d = resample_daily(df)
+        if d.empty:
+            continue
+        ltp = float(d["close"].iloc[-1])
+        pc = float(d["close"].iloc[-2]) if len(d) > 1 else float(d["open"].iloc[-1])
+        out[s] = {"ltp": round(ltp, 2), "prev_close": round(pc, 2), "change": round(ltp - pc, 2),
+                  "change_pct": round((ltp - pc) / pc * 100, 2), "date": last}
+    return out
+
+
+@app.get("/data/days")
+def data_days(symbol: str = "NIFTY"):
+    """Days with data (for date pickers)."""
+    return sorted(store.coverage(symbol)["days"])
+
+
+@app.get("/runs/{rid}/day/{day}")
+def run_day(rid: str, day: str, symbol: str | None = None):
+    """Everything the Day view needs: candles + strategy overlays + trade markers + intraday P&L curve."""
+    m = _meta(rid)
+    cfg = m["config"]
+    t = _trades(rid)
+    td = t[t["entry_ts"].str.startswith(day)] if not t.empty else t
+    syms = cfg["symbols"]
+    symbol = symbol or (td["symbol"].iloc[0] if not td.empty else syms[0])
+    eq = _equity(rid)
+    eq_day = eq[eq["ts"].dt.strftime("%Y-%m-%d") == day]
+    base = float(eq[eq["ts"] < pd.Timestamp(day)]["equity"].iloc[-1]) if (eq["ts"] < pd.Timestamp(day)).any() \
+        else float(cfg["capital"])
+    pnl_curve = [{"time": _t(r.ts), "value": round(r.equity - base, 2)} for r in eq_day.itertuples(index=False)]
+    df = store.load_bars(symbol, (pd.Timestamp(day) - pd.Timedelta(days=15)).date(), day)
+    tfb = resample(df, TIMEFRAMES[cfg["timeframe"]])
+    overlays = {}
+    if not tfb.empty:
+        strat = make(cfg["strategy"], m["strategy"]["params"])
+        sig = strat.signals(tfb)
+        mask = tfb["ts"].dt.strftime("%Y-%m-%d") == day
+        for col in strat.plots():
+            overlays[col] = _line_json(tfb.loc[mask, "ts"], sig.loc[mask, col])
+        tfb = tfb[mask]
+    sym_trades = td[td["symbol"] == symbol] if not td.empty else td
+    return {"date": day, "symbol": symbol, "symbols": syms, "timeframe": cfg["timeframe"],
+            "sessions": cfg["sessions"], "bars": _bars_json(tfb), "overlays": overlays,
+            "trades": json_safe(td) if not td.empty else [],
+            "markers": _markers(sym_trades), "pnl_curve": pnl_curve,
+            "is_trading_day": is_trading_day(day), "holiday": HOLIDAYS.get(day)}
+
+
+def _markers(t: pd.DataFrame) -> list[dict]:
+    out = []
+    for r in t.itertuples(index=False):
+        long_ = r.direction == "LONG"
+        out.append({"time": _t(pd.Timestamp(r.entry_ts)), "position": "belowBar" if long_ else "aboveBar",
+                    "shape": "arrowUp" if long_ else "arrowDown", "kind": "entry",
+                    "text": f"{'BUY' if long_ else 'SELL'} {r.qty} @ {r.entry_price:,.2f}", "price": r.entry_price})
+        out.append({"time": _t(pd.Timestamp(r.exit_ts)), "position": "aboveBar" if long_ else "belowBar",
+                    "shape": "circle", "kind": "exit", "win": bool(r.net > 0),
+                    "text": f"{r.exit_reason} @ {r.exit_price:,.2f} ({'+' if r.net > 0 else ''}₹{r.net:,.0f})",
+                    "price": r.exit_price})
+    return sorted(out, key=lambda x: x["time"])
+
+
+# ---------------- order window helpers ----------------
+class EstimateIn(BaseModel):
+    symbol: str
+    side: str
+    qty: int
+    price: float
+    product: str = "MIS"
+
+
+@app.post("/estimate")
+def order_estimate(body: EstimateIn):
+    day = hub.session.day if hub.session else dt.date.today()
+    return estimate(body.symbol, body.side, body.qty, body.price, body.product, day)
+
+
+# ---------------- replay (manual paper trading) ----------------
+class ReplayStartIn(BaseModel):
+    date: str
+    capital: float = 100000
+    keep_account: bool = False
+    speed: float = 60
+
+
+@app.post("/replay/start")
+async def replay_start(body: ReplayStartIn):
+    hub.pause()
+    broker = None
+    if body.keep_account and hub.session:
+        broker = hub.session.broker
+        broker.positions = {k: p for k, p in broker.positions.items() if p.qty}
+    try:
+        s = ReplaySession(dt.date.fromisoformat(body.date), body.capital, broker)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    s.speed = body.speed
+    hub.session = s
+    tick = s.tick(False)
+    await hub.broadcast(tick)
+    return tick
+
+
+@app.get("/replay/state")
+def replay_state():
+    if not hub.session:
+        return {"type": "idle"}
+    return hub.session.tick(hub.session.finished)
+
+
+@app.get("/replay/bars/{symbol}")
+def replay_bars(symbol: str, tf: str = "1m", indicators: str = ""):
+    if not hub.session:
+        raise HTTPException(400, "start a replay first")
+    df = hub.session.history(symbol)
+    df = resample(df, TIMEFRAMES.get(tf, 1)) if tf != "D" else resample_daily(df)
+    ov = {}
+    for spec in filter(None, indicators.split(",")):
+        name, _, n = spec.partition(":")
+        try:
+            ov[spec] = _line_json(df["ts"], overlay(df, name, int(n) if n else None))
+        except KeyError:
+            pass
+    return {"symbol": symbol, "tf": tf, "bars": _bars_json(df), "overlays": ov}
+
+
+class OrderIn(BaseModel):
+    symbol: str
+    side: str
+    qty: int
+    order_type: str = "MARKET"
+    product: str = "MIS"
+    price: float | None = None
+    trigger: float | None = None
+
+
+async def _push():
+    if hub.session:
+        await hub.broadcast(hub.session.tick(hub.session.finished))
+
+
+@app.post("/replay/orders")
+async def replay_order(body: OrderIn):
+    if not hub.session:
+        raise HTTPException(400, "start a replay first")
+    o = hub.session.broker.place_order(body.symbol, body.side, body.qty, body.order_type, body.product,
+                                       body.price, body.trigger)
+    await _push()
+    return o.as_dict()
+
+
+class ModifyIn(BaseModel):
+    qty: int | None = None
+    price: float | None = None
+    trigger: float | None = None
+    order_type: str | None = None
+
+
+@app.put("/replay/orders/{oid}")
+async def replay_modify(oid: str, body: ModifyIn):
+    try:
+        o = hub.session.broker.modify_order(oid, body.qty, body.price, body.trigger, body.order_type)
+    except (OrderError, KeyError, AttributeError) as e:
+        raise HTTPException(400, str(e))
+    await _push()
+    return o.as_dict()
+
+
+@app.delete("/replay/orders/{oid}")
+async def replay_cancel(oid: str):
+    try:
+        o = hub.session.broker.cancel_order(oid)
+    except (KeyError, AttributeError) as e:
+        raise HTTPException(400, str(e))
+    await _push()
+    return o.as_dict()
+
+
+class ExitIn(BaseModel):
+    symbol: str
+    product: str = "MIS"
+
+
+@app.post("/replay/positions/exit")
+async def replay_exit(body: ExitIn):
+    s = hub.session
+    if not s:
+        raise HTTPException(400, "start a replay first")
+    s.broker.square_off(body.symbol, s.broker.now, reason="exit (manual)", products=(body.product,))
+    await _push()
+    return {"ok": True}
+
+
+@app.post("/replay/save")
+def replay_save():
+    """Save the replay account's trades as a run, so it shows up in Results / Dashboard."""
+    from .backtest import save_run
+    from .metrics import summarize
+    s = hub.session
+    if not s or not s.broker.trades:
+        raise HTTPException(400, "no closed trades in this replay yet")
+    trades = pd.DataFrame([t.as_dict() for t in s.broker.trades])
+    trades["session"] = "Manual"
+    trades["session_label"] = "Manual (replay)"
+    equity = pd.DataFrame({"ts": pd.to_datetime(s.equity_ts), "equity": s.equity_val})
+    cap = s.broker.opening_capital
+    res = {"config": {"symbols": sorted(trades["symbol"].unique()), "strategy": "manual", "params": {},
+                      "timeframe": "1m", "start": s.day.isoformat(), "end": s.day.isoformat(),
+                      "sessions": "all", "capital": cap, "name": f"Replay {s.day.isoformat()}"},
+           "strategy": {"key": "manual", "name": "Manual (replay)", "params": {}},
+           "summary": summarize(trades, equity, cap), "trades": trades, "equity": equity,
+           "orders": s.broker.orders_view(), "source": "replay", "plots": [], "synthetic_symbols": []}
+    return {"id": save_run(res)}
+
+
+@app.websocket("/replay/ws")
+async def replay_ws(ws: WebSocket):
+    await ws.accept()
+    hub.clients.add(ws)
+    if hub.session:
+        await ws.send_json(hub.session.tick(hub.session.finished))
+    try:
+        while True:
+            msg = await ws.receive_json()
+            cmd = msg.get("cmd")
+            s = hub.session
+            if not s:
+                continue
+            if cmd == "play":
+                hub.play()
+            elif cmd == "pause":
+                hub.pause()
+                await _push()
+            elif cmd == "step":
+                hub.pause()
+                await hub.broadcast(s.step())
+            elif cmd == "speed":
+                s.speed = float(msg.get("value", 60))
+                await _push()
+            elif cmd == "jump":   # fast-forward to HH:MM
+                hub.pause()
+                h, mnt = str(msg.get("to", "09:30")).split(":")
+                target = int(h) * 60 + int(mnt)
+                while s.minute < target and not s.finished:
+                    s.step()
+                await _push()
+    except WebSocketDisconnect:
+        hub.clients.discard(ws)

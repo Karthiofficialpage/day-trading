@@ -1,0 +1,26 @@
+# Zerodha charge schedule (https://zerodha.com/charges). Percentages are of turnover.
+# Rates can change (e.g. Union Budget STT changes); entries with effective_from are
+# picked by trade date. Verify against Zerodha's brokerage calculator before relying on ₹ totals.
+equity_intraday:            # product MIS on equities
+  brokerage_pct: 0.03
+  brokerage_cap: 20
+  stt_sell_pct: 0.025
+  txn_pct: 0.00297          # NSE exchange transaction charge
+  stamp_buy_pct: 0.003
+equity_delivery:            # product CNC
+  brokerage_pct: 0
+  brokerage_cap: 0
+  stt_buy_pct: 0.1
+  stt_sell_pct: 0.1
+  txn_pct: 0.00297
+  stamp_buy_pct: 0.015
+futures:                    # index futures (MIS or NRML)
+  brokerage_pct: 0.03
+  brokerage_cap: 20
+  stt_sell_pct:
+    - { effective_from: "2024-10-01", value: 0.02 }
+    - { effective_from: "2026-04-01", value: 0.05 }   # Union Budget 2026 increase - verify
+  txn_pct: 0.00173
+  stamp_buy_pct: 0.002
+sebi_per_crore: 10
+gst_pct: 18                 # on brokerage + exchange txn charge + SEBI fee

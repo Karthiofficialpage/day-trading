@@ -1,0 +1,17 @@
+# local data and secrets
+.env
+/data/*
+!/data/.gitkeep
+# python
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+# node
+web/node_modules/
+web/.next/
+.DS_Store
+*.tsbuildinfo
+next-env.d.ts
+# local tool config
+.claude/
