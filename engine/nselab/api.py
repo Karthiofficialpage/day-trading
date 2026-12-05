@@ -335,6 +335,61 @@ def snapshot(symbols: str = "NIFTY"):
     return out
 
 
+def _day_summaries(df: pd.DataFrame, n: int, step: int = 5) -> list[dict]:
+    """Last n sessions in df (1-minute bars): OHLC, gap, range, and the intraday path as % from the open."""
+    if df.empty:
+        return []
+    out = []
+    days = list(df.groupby(df["ts"].dt.normalize(), sort=True))
+    prev_close = None
+    rows = []
+    for day, g in days:
+        o, h, l, c = float(g["open"].iloc[0]), float(g["high"].max()), float(g["low"].min()), float(g["close"].iloc[-1])
+        mins = (g["ts"].dt.hour * 60 + g["ts"].dt.minute - 555).to_numpy()
+        closes = g["close"].to_numpy()
+        hi_run = g["high"].cummax().to_numpy()
+        lo_run = g["low"].cummin().to_numpy()
+        idx = list(range(0, len(g), step)) + ([len(g) - 1] if (len(g) - 1) % step else [])
+        rows.append({
+            "date": day.date().isoformat(), "open": round(o, 2), "high": round(h, 2), "low": round(l, 2),
+            "close": round(c, 2), "prev_close": round(prev_close, 2) if prev_close else None,
+            "change": round(c - prev_close, 2) if prev_close else None,
+            "change_pct": round((c - prev_close) / prev_close * 100, 2) if prev_close else None,
+            "gap": round(o - prev_close, 2) if prev_close else None,
+            "range": round(h - l, 2), "range_pct": round((h - l) / o * 100, 2),
+            "high_time": g["ts"].iloc[int(g["high"].to_numpy().argmax())].strftime("%H:%M"),
+            "low_time": g["ts"].iloc[int(g["low"].to_numpy().argmin())].strftime("%H:%M"),
+            "bars": int(len(g)), "last_time": g["ts"].iloc[-1].strftime("%H:%M"),
+            "path": [{"m": int(mins[i]), "pct": round((closes[i] - o) / o * 100, 3),
+                      "hi": round((hi_run[i] - o) / o * 100, 3), "lo": round((lo_run[i] - o) / o * 100, 3)} for i in idx],
+        })
+        prev_close = c
+    rows = rows[-n:]
+    avg_range = sum(r["range"] for r in rows) / len(rows) if rows else 0
+    for r in rows:
+        r["range_vs_avg"] = round(r["range"] / avg_range, 2) if avg_range else None
+        out.append(r)
+    return out
+
+
+@app.get("/days/{symbol}")
+def day_compare(symbol: str, end: str, n: int = 10):
+    """Last n full sessions ending on `end` (for the Results Day view)."""
+    df = store.load_bars(symbol, (dt.date.fromisoformat(end) - dt.timedelta(days=n * 2 + 10)).isoformat(), end)
+    return _day_summaries(df, n)
+
+
+@app.get("/replay/days")
+def replay_days(symbol: str = "NIFTY", n: int = 10):
+    """Previous sessions in full + today's session up to the replay clock (running high/low)."""
+    if not hub.session:
+        raise HTTPException(400, "start a replay first")
+    s = hub.session
+    df = store.load_bars(symbol, s.day - dt.timedelta(days=n * 2 + 10), s.day)
+    df = df[df["ts"] < s.ts(s.minute)]
+    return _day_summaries(df, n)
+
+
 @app.get("/data/days")
 def data_days(symbol: str = "NIFTY"):
     """Days with data (for date pickers)."""
@@ -408,6 +463,7 @@ class ReplayStartIn(BaseModel):
     capital: float = 100000
     keep_account: bool = False
     speed: float = 60
+    start_time: str | None = None   # "HH:MM": bar replay starts here (earlier bars are history)
 
 
 @app.post("/replay/start")
@@ -422,6 +478,8 @@ async def replay_start(body: ReplayStartIn):
     except ValueError as e:
         raise HTTPException(400, str(e))
     s.speed = body.speed
+    if body.start_time:
+        s.fast_forward(body.start_time)
     hub.session = s
     tick = s.tick(False)
     await hub.broadcast(tick)
@@ -563,6 +621,13 @@ async def replay_ws(ws: WebSocket):
                 await hub.broadcast(s.step())
             elif cmd == "speed":
                 s.speed = float(msg.get("value", 60))
+                await _push()
+            elif cmd == "advance":   # step N bars at once
+                hub.pause()
+                for _ in range(max(1, min(375, int(msg.get("n", 1))))):
+                    if s.finished:
+                        break
+                    s.step()
                 await _push()
             elif cmd == "jump":   # fast-forward to HH:MM
                 hub.pause()

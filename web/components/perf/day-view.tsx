@@ -4,6 +4,7 @@ import * as React from "react"
 import { Area, AreaChart, CartesianGrid, ReferenceLine, XAxis, YAxis } from "recharts"
 
 import { CandleChart, type Overlay } from "@/components/charts/candle-chart"
+import { DayCompare, type DaySummary } from "@/components/perf/day-compare"
 import { Kpi, KpiGrid, TableFrame, trendOf } from "@/components/perf/kpi"
 import { Badge } from "@/components/ui/badge"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -20,6 +21,10 @@ export function DayView({ runId, date, session }: { runId: string; date: string;
   const [symbol, setSymbol] = React.useState<string>()
   const [d, setD] = React.useState<DayDetail | null>(null)
   const [loading, setLoading] = React.useState(true)
+  const [compare, setCompare] = React.useState<DaySummary[]>([])
+  React.useEffect(() => {
+    api<DaySummary[]>(`/days/NIFTY?end=${date}&n=11`).then(setCompare).catch(() => setCompare([]))
+  }, [date])
 
   React.useEffect(() => {
     setLoading(true)
@@ -69,7 +74,7 @@ export function DayView({ runId, date, session }: { runId: string; date: string;
           </CardHeader>
           <CardContent className="h-[440px] px-2 sm:px-4">
             {d.bars.length ? (
-              <CandleChart bars={d.bars} overlays={overlays} markers={d.markers} sessions={d.sessions} />
+              <CandleChart bars={d.bars} overlays={overlays} markers={d.markers} sessions={d.sessions} tools storageKey={d.symbol} />
             ) : (
               <div className="text-muted-foreground grid h-full place-items-center text-sm">No bars for {d.symbol} on this day.</div>
             )}
@@ -114,6 +119,8 @@ export function DayView({ runId, date, session }: { runId: string; date: string;
           </Card>
         </div>
       </div>
+
+      {compare.length > 1 && compare.at(-1)?.date === date && <DayCompare days={compare} />}
 
       <Card>
         <CardHeader><CardTitle>Trades</CardTitle></CardHeader>

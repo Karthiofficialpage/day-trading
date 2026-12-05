@@ -88,6 +88,14 @@ class ReplaySession:
         self.equity_val.append(b.equity())
         return self.tick(False, new_bars)
 
+    def fast_forward(self, hhmm: str) -> None:
+        """Play silently up to HH:MM (bar replay starting point); bars before it become history."""
+        h, m = hhmm.split(":")
+        target = max(OPEN_MIN, min(CLOSE_MIN, int(h) * 60 + int(m)))
+        while self.minute < target and not self.finished:
+            self.step()
+        self.events.clear()
+
     def quotes(self) -> dict:
         out = {}
         for sym in self.bars:

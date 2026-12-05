@@ -161,7 +161,7 @@ function DataPage() {
         <Card>
           <CardHeader>
             <CardTitle>{year} coverage</CardTitle>
-            <CardDescription>Each square is a trading day. Faded = missing, amber = partial day.</CardDescription>
+            <CardDescription>Each square is a trading day. Green = complete, dark = partial day, faded = missing.</CardDescription>
             <CardAction className="flex gap-2">
               <Badge variant="outline" className="num">{missing.length} missing</Badge>
               <Badge variant="outline" className="num">{partial.length} partial</Badge>
@@ -202,6 +202,13 @@ function DataPage() {
           </CardContent>
         </Card>
       )}
+      <p className="text-muted-foreground text-center text-xs">
+        Charts by{" "}
+        <a className="underline underline-offset-4" href="https://www.tradingview.com/lightweight-charts/" target="_blank" rel="noreferrer">
+          TradingView Lightweight Charts™
+        </a>{" "}
+        (Apache-2.0).
+      </p>
     </div>
   )
 }

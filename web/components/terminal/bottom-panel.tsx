@@ -10,6 +10,7 @@ import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/com
 import { ScrollArea } from "@/components/ui/scroll-area"
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { DayCompare, type DaySummary } from "@/components/perf/day-compare"
 import { api, type Order, type Position } from "@/lib/api"
 import { inr, pnlClass, price, signedInr } from "@/lib/format"
 import { useReplay } from "@/lib/replay-store"
@@ -76,6 +77,7 @@ export function BottomPanel({
           <TabsTrigger value="positions">Positions {positions.some((p) => p.qty) && <Badge variant="secondary" className="num h-5 min-w-5 rounded-full px-1">{positions.filter((p) => p.qty).length}</Badge>}</TabsTrigger>
           <TabsTrigger value="trades">Trades</TabsTrigger>
           <TabsTrigger value="funds">Funds</TabsTrigger>
+          <TabsTrigger value="days">Compare days</TabsTrigger>
         </TabsList>
         {t && (
           <div className="num text-sm">
@@ -192,6 +194,10 @@ export function BottomPanel({
           </Table>
         </TabsContent>
 
+        <TabsContent value="days" className="m-0 p-4">
+          {t ? <LiveDayCompare active={tab === "days"} /> : <p className="text-muted-foreground p-6 text-center text-sm">Start a replay day to compare it with previous days.</p>}
+        </TabsContent>
+
         <TabsContent value="funds" className="m-0 p-4">
           {t ? (
             <div className="grid gap-4 md:grid-cols-3 *:data-[slot=card]:from-primary/5 *:data-[slot=card]:to-card dark:*:data-[slot=card]:bg-card *:data-[slot=card]:bg-gradient-to-t *:data-[slot=card]:shadow-xs">
@@ -229,6 +235,17 @@ export function BottomPanel({
       </ScrollArea>
     </Tabs>
   )
+}
+
+function LiveDayCompare({ active }: { active: boolean }) {
+  const t = useReplay()
+  const [days, setDays] = React.useState<DaySummary[]>([])
+  const bucket = t ? `${t.date}-${Math.floor(t.minute / 5)}` : ""
+  React.useEffect(() => {
+    if (!active || !bucket) return
+    api<DaySummary[]>("/replay/days?n=11").then(setDays).catch(() => {})
+  }, [active, bucket])
+  return days.length ? <DayCompare days={days} live /> : <p className="text-muted-foreground p-6 text-center text-sm">Press Play or Step: today&apos;s running numbers appear after the first minute.</p>
 }
 
 function Row({ k, v }: { k: string; v: string }) {

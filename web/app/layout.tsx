@@ -7,7 +7,7 @@ import { Toaster } from "@/components/ui/sonner"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import "./globals.css"
 
-const inter = Inter({ variable: "--font-inter", subsets: ["latin"] })
+const inter = Inter({ variable: "--font-sans", subsets: ["latin"] })
 const mono = JetBrains_Mono({ variable: "--font-mono", subsets: ["latin"] })
 
 export const metadata: Metadata = {

@@ -9,6 +9,7 @@ import { Button } from "@/components/ui/button"
 import { DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger } from "@/components/ui/dropdown-menu"
 import { Skeleton } from "@/components/ui/skeleton"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
+import { startReplay } from "@/components/terminal/replay-controls"
 import { api, type Bar, type LinePoint, type Marker } from "@/lib/api"
 import { bucket, isoToChart } from "@/lib/chart-time"
 import { pct, pnlClass, price } from "@/lib/format"
@@ -178,6 +179,15 @@ export function ChartPanel({ symbol }: { symbol: string }) {
           sessions={tf === "1h" ? undefined : DEFAULT_SESSIONS}
           handleRef={handle}
           showVolume
+          tools
+          storageKey={symbol}
+          onCut={(time) => {
+            const d = new Date(time * 1000)
+            const day = d.toISOString().slice(0, 10)
+            const hhmm = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`
+            startReplay(day, t?.funds.opening_balance ?? 200000, false, hhmm)
+          }}
+          lotSize={ins?.lot_size ?? 65}
         />
       </div>
     </div>

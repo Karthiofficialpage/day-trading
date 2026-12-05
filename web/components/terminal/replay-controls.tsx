@@ -14,8 +14,10 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuLabel,
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Separator } from "@/components/ui/separator"
+import { Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { Slider } from "@/components/ui/slider"
 import { Switch } from "@/components/ui/switch"
+import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { api, ApiError, type Tick } from "@/lib/api"
 import { applyTick, send, useReplay } from "@/lib/replay-store"
@@ -30,11 +32,13 @@ export function useDataDays() {
   return days
 }
 
-async function start(date: string, capital: number, keep: boolean) {
+export const START_TIMES = ["09:15", "09:30", "10:00", "10:30", "11:15", "12:15", "13:00", "14:15", "15:00"]
+
+export async function startReplay(date: string, capital: number, keep: boolean, startTime?: string) {
   try {
-    const t = await api<Tick>("/replay/start", { method: "POST", json: { date, capital, keep_account: keep } })
+    const t = await api<Tick>("/replay/start", { method: "POST", json: { date, capital, keep_account: keep, start_time: startTime && startTime !== "09:15" ? startTime : null } })
     applyTick(t)
-    toast.success(`Replay ready: ${date}. Press Play.`)
+    toast.success(`Replay ready: ${date}${startTime && startTime !== "09:15" ? ` from ${startTime}` : ""}. Press Play.`)
   } catch (e) {
     toast.error(e instanceof ApiError ? e.message : "Could not start replay")
   }
@@ -44,6 +48,7 @@ export function ReplayStartCard() {
   const days = useDataDays()
   const [date, setDate] = React.useState<string>()
   const [capital, setCapital] = React.useState("200000")
+  const [from, setFrom] = React.useState("09:15")
   React.useEffect(() => {
     if (!date && days.length) setDate(days[days.length - 1])
   }, [days, date])
@@ -67,13 +72,25 @@ export function ReplayStartCard() {
             )}
           </div>
           <div className="space-y-1.5">
+            <Label>Start at</Label>
+            <Select value={from} onValueChange={setFrom}>
+              <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectGroup>
+                  {START_TIMES.map((x) => <SelectItem key={x} value={x}>{x === "09:15" ? "09:15 · market open" : x}</SelectItem>)}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <p className="text-muted-foreground text-xs">Earlier bars show as history. You can also cut anywhere on the chart with the scissors tool.</p>
+          </div>
+          <div className="space-y-1.5">
             <Label>Starting capital (₹)</Label>
             <Input className="num" type="number" value={capital} onChange={(e) => setCapital(e.target.value)} />
             <p className="text-muted-foreground text-xs">1 NIFTY lot (65 qty) needs about ₹2 lakh margin.</p>
           </div>
         </CardContent>
         <CardFooter>
-          <Button className="w-full" disabled={!date} onClick={() => date && start(date, +capital, false)}>
+          <Button className="w-full" disabled={!date} onClick={() => date && startReplay(date, +capital, false, from)}>
             <Play className="size-4" /> Start replay
           </Button>
         </CardFooter>
@@ -103,7 +120,7 @@ export function ReplayControls() {
 
   return (
     <div className="flex flex-wrap items-center gap-2 border-b px-4 py-2">
-      <DatePicker value={t.date} onChange={(d) => start(d, t.funds.opening_balance, keep)} enabled={days} />
+      <DatePicker value={t.date} onChange={(d) => startReplay(d, t.funds.opening_balance, keep)} enabled={days} />
       <Tooltip>
         <TooltipTrigger asChild>
           <Label className="text-muted-foreground flex items-center gap-2 font-normal">
@@ -120,13 +137,21 @@ export function ReplayControls() {
       )}
       <Tooltip>
         <TooltipTrigger asChild>
-          <Button size="icon" variant="outline" className="size-8" disabled={t.finished} onClick={() => send({ cmd: "step" })}><StepForward className="size-4" /></Button>
+          <Button size="icon" variant="outline" disabled={t.finished} onClick={() => send({ cmd: "step" })}><StepForward /></Button>
         </TooltipTrigger>
         <TooltipContent>Next minute</TooltipContent>
       </Tooltip>
+      <ToggleGroup type="single" variant="outline" size="sm" value="" onValueChange={(v) => v && send({ cmd: "advance", n: Number(v) })} disabled={t.finished}>
+        {[["5", "+5m"], ["15", "+15m"], ["30", "+30m"], ["60", "+1h"]].map(([n, l]) => (
+          <Tooltip key={n}>
+            <TooltipTrigger asChild><ToggleGroupItem value={n}>{l}</ToggleGroupItem></TooltipTrigger>
+            <TooltipContent>Play {n} minutes at once</TooltipContent>
+          </Tooltip>
+        ))}
+      </ToggleGroup>
       <DropdownMenu>
         <DropdownMenuTrigger asChild>
-          <Button size="sm" variant="outline" disabled={t.finished}><SkipForward className="size-4" /> Jump</Button>
+          <Button size="sm" variant="outline" disabled={t.finished}><SkipForward /> Jump</Button>
         </DropdownMenuTrigger>
         <DropdownMenuContent>
           <DropdownMenuLabel>Fast-forward to</DropdownMenuLabel>
@@ -144,7 +169,7 @@ export function ReplayControls() {
       {t.finished && <Badge variant="secondary">Day complete</Badge>}
       <div className="ml-auto flex items-center gap-2">
         {t.finished && next && (
-          <Button size="sm" variant="outline" onClick={() => start(next, t.funds.opening_balance, keep)}>Next day →</Button>
+          <Button size="sm" variant="outline" onClick={() => startReplay(next, t.funds.opening_balance, keep)}>Next day →</Button>
         )}
         <Button size="sm" variant="outline" onClick={save}><Save className="size-4" /> Save to Results</Button>
       </div>
