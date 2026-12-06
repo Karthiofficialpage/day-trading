@@ -48,7 +48,9 @@ class OpeningLines(Strategy):
         Param("fill", "next_open", "Entry fill", options=["next_open", "signal_close"]),
         Param("max_trades", 0, "Max trades a day (0 = no limit)", 0, 50, 1),
         Param("no_room", True, "Skip when close is already past the target"),
-        Param("on_opposite", "ignore", "Opposite signal while in a trade", options=["ignore", "exit", "reverse"]),
+        Param("parallel", True, "Parallel trades: a new signal may open another trade"),
+        Param("max_open", 2, "Parallel trades open at once (0 = no limit)", 0, 10, 1),
+        Param("on_opposite", "ignore", "Opposite signal while in a trade (parallel off)", options=["ignore", "exit", "reverse"]),
         Param("entry_until", "15:00", "No new entries after"),
     ]
 
