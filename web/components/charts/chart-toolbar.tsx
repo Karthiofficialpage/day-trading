@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import {
-  Camera, Eraser, Expand, Eye, EyeOff, Lock, LockOpen, Magnet, Minus, MousePointer2, MoveRight, MoveUpRight,
+  Camera, ChartBarDecreasing, Eraser, Expand, Eye, EyeOff, Lock, LockOpen, Magnet, Minus, MousePointer2, MoveRight, MoveUpRight,
   Palette, Rows3, Ruler, Scissors, SeparatorVertical, Slash, Square, Target, Trash2, TrendingDown, TrendingUp, Type, type LucideIcon,
 } from "lucide-react"
 
@@ -36,6 +36,7 @@ const TOOLS: { id: ToolType; label: string; hint: string; icon: LucideIcon }[][]
     { id: "rect", label: "Rectangle", hint: "Zone between two corners", icon: Square },
     { id: "fib", label: "Fib retracement", hint: "Swing start, then swing end", icon: Rows3 },
     { id: "measure", label: "Measure", hint: "Points, %, bars and time between two points", icon: Ruler },
+    { id: "vprofile", label: "Fixed range volume profile", hint: "Click the first and last bar (or drag). Shows volume at each price with POC, VAH and VAL; index data without volume shows time at price", icon: ChartBarDecreasing },
   ],
   [
     { id: "tsl", label: "Target & stop", hint: "Click entry, then stop (below = long, above = short). Drag the target. Green/red zones are tracked live", icon: Target },

@@ -16,6 +16,7 @@ export type ToolType =
   | "rect"
   | "fib"
   | "measure"
+  | "vprofile"
   | "long"
   | "short"
   | "tsl"
@@ -61,6 +62,82 @@ export function riskStatus(d: Drawing, bars: Bar[]): RiskStatus {
   }
   return { state: "open", now: bars[bars.length - 1].close, at: bars[bars.length - 1].time }
 }
+export type VProfileRow = { lo: number; hi: number; up: number; down: number }
+export type VProfile = {
+  rows: VProfileRow[]; poc: number; vah: number; val: number; high: number; low: number
+  total: number; byVolume: boolean; bars: number; pocRow: number; vaFrom: number; vaTo: number
+}
+
+const VP_ROWS = 24
+const vpCache = new WeakMap<Bar[], Map<string, VProfile | null>>()
+
+/**
+ * Fixed range volume profile of the bars between two times. Each bar's volume is spread evenly over its
+ * high-low range; up candles (close >= open) count as buying, down candles as selling. Bars without volume
+ * (index data) fall back to time at price: every bar weighs the same. Value area = 70% around the POC.
+ */
+export function volumeProfile(bars: Bar[], t0: number, t1: number, rows = VP_ROWS): VProfile | null {
+  if (t0 > t1) [t0, t1] = [t1, t0]
+  const key = `${t0}|${t1}|${rows}|${bars.length}|${bars.at(-1)?.time}|${bars.at(-1)?.close}|${bars.at(-1)?.volume}`
+  let cache = vpCache.get(bars)
+  if (!cache) vpCache.set(bars, (cache = new Map()))
+  if (cache.has(key)) return cache.get(key)!
+  let lo = 0, hi = bars.length
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (bars[mid].time < t0) lo = mid + 1
+    else hi = mid
+  }
+  const sel: Bar[] = []
+  for (let i = lo; i < bars.length && bars[i].time <= t1; i++) sel.push(bars[i])
+  let out: VProfile | null = null
+  if (sel.length) {
+    const byVolume = sel.some((b) => (b.volume ?? 0) > 0)
+    const high = Math.max(...sel.map((b) => b.high))
+    const low = Math.min(...sel.map((b) => b.low))
+    const n = high > low ? rows : 1
+    const step = (high - low) / n || 1
+    const rs: VProfileRow[] = Array.from({ length: n }, (_, i) => ({ lo: low + i * step, hi: low + (i + 1) * step, up: 0, down: 0 }))
+    for (const b of sel) {
+      const v = byVolume ? b.volume ?? 0 : 1
+      if (!v) continue
+      const side = b.close >= b.open ? "up" : "down"
+      const range = b.high - b.low
+      if (!range) {
+        rs[Math.min(n - 1, Math.floor((b.close - low) / step))][side] += v
+        continue
+      }
+      const i0 = Math.max(0, Math.floor((b.low - low) / step))
+      const i1 = Math.min(n - 1, Math.floor((b.high - low) / step))
+      for (let i = i0; i <= i1; i++) {
+        const overlap = Math.min(b.high, rs[i].hi) - Math.max(b.low, rs[i].lo)
+        if (overlap > 0) rs[i][side] += (v * overlap) / range
+      }
+    }
+    const tot = rs.map((r) => r.up + r.down)
+    const total = tot.reduce((a, b) => a + b, 0)
+    let pocRow = 0
+    tot.forEach((t, i) => { if (t > tot[pocRow]) pocRow = i })
+    // grow the value area from the POC, one row at a time towards the heavier side, until it holds 70%
+    let a = pocRow, z = pocRow, acc = tot[pocRow]
+    while (acc < total * 0.7 && (a > 0 || z < n - 1)) {
+      const below = a > 0 ? tot[a - 1] : -1
+      const above = z < n - 1 ? tot[z + 1] : -1
+      if (above >= below) acc += tot[++z]
+      else acc += tot[--a]
+    }
+    out = {
+      rows: rs, total, byVolume, bars: sel.length, high, low, pocRow, vaFrom: a, vaTo: z,
+      poc: (rs[pocRow].lo + rs[pocRow].hi) / 2, val: rs[a].lo, vah: rs[z].hi,
+    }
+  }
+  if (cache.size > 200) cache.clear()
+  cache.set(key, out)
+  return out
+}
+
+const compact = (v: number) => Intl.NumberFormat("en-IN", { notation: "compact", maximumFractionDigits: 1 }).format(v)
+
 export const FIB_LEVELS = [0, 0.236, 0.382, 0.5, 0.618, 0.786, 1]
 export const COLORS = ["--buy", "--sell", "--profit", "--loss", "--foreground"]
 
@@ -239,6 +316,54 @@ export function renderDrawing(
         label((a.x + b.x) / 2, (up ? y : y + rh) + (up ? -8 : 16), `${up ? "+" : ""}${fmt(dp)} (${up ? "+" : ""}${pct.toFixed(2)}%) · ${bars} bars · ${mins >= 60 ? `${Math.floor(mins / 60)}h ${mins % 60}m` : `${mins}m`}`, mc, "middle") +
         hit(`M${x},${y}h${rw}v${rh}h${-rw}Z`)
       break
+    }
+    case "vprofile": {
+      const x0 = Math.min(a.x, b.x), x1 = Math.max(a.x, b.x)
+      const vp = volumeProfile(opts.bars, d.points[0].time, d.points[1].time)
+      const yOf = (p: number) => m.toPx({ time: d.points[0].time, price: p })?.y
+      if (!vp) {
+        // nothing traded in the range yet: just the span
+        const y = Math.min(a.y, b.y), rh = Math.max(12, Math.abs(a.y - b.y))
+        out = `<rect x="${x0}" y="${y}" width="${x1 - x0}" height="${rh}" fill="${c}" fill-opacity="0.06" stroke="${c}" stroke-dasharray="4 3"/>` +
+          label((x0 + x1) / 2, y - 6, "No bars in range", c, "middle") + hit(`M${x0},${y}h${x1 - x0}v${rh}h${x0 - x1}Z`)
+        break
+      }
+      const yH = yOf(vp.high), yL = yOf(vp.low)
+      if (yH == null || yL == null) break
+      const span = Math.max(1, x1 - x0)
+      const maxW = Math.max(60, span * 0.7)
+      const max = Math.max(...vp.rows.map((r) => r.up + r.down)) || 1
+      const g = color("--profit"), r = color("--loss")
+      out += `<rect x="${x0}" y="${yH}" width="${span}" height="${yL - yH}" fill="${c}" fill-opacity="0.04" stroke="${c}" stroke-opacity="0.45" stroke-dasharray="4 3"/>`
+      vp.rows.forEach((row, i) => {
+        const yt = yOf(row.hi), yb = yOf(row.lo)
+        if (yt == null || yb == null) return
+        const hgt = Math.max(1, yb - yt - 1)
+        const inVa = i >= vp.vaFrom && i <= vp.vaTo
+        const op = i === vp.pocRow ? 0.75 : inVa ? 0.5 : 0.22
+        const wu = (row.up / max) * maxW, wd = (row.down / max) * maxW
+        if (wu > 0) out += `<rect x="${x0}" y="${yt + 0.5}" width="${wu}" height="${hgt}" fill="${g}" fill-opacity="${op}"/>`
+        if (wd > 0) out += `<rect x="${x0 + wu}" y="${yt + 0.5}" width="${wd}" height="${hgt}" fill="${r}" fill-opacity="${op}"/>`
+      })
+      const yP = yOf(vp.poc), yVH = yOf(vp.vah), yVL = yOf(vp.val)
+      const xr = Math.max(x1, x0 + maxW)
+      if (yVH != null) out += line({ x: x0, y: yVH }, { x: xr, y: yVH }, 'stroke-dasharray="5 3" stroke-opacity="0.8"') + label(xr + 4, yVH + 4, `VAH ${fmt(vp.vah)}`, c)
+      if (yVL != null) out += line({ x: x0, y: yVL }, { x: xr, y: yVL }, 'stroke-dasharray="5 3" stroke-opacity="0.8"') + label(xr + 4, yVL + 4, `VAL ${fmt(vp.val)}`, c)
+      if (yP != null) out += line({ x: x0, y: yP }, { x: xr, y: yP }, 'stroke-width="2"') + label(xr + 4, yP + 4, `POC ${fmt(vp.poc)}`, c)
+      const up = vp.rows.reduce((s, x) => s + x.up, 0)
+      const what = vp.byVolume
+        ? `Vol ${compact(vp.total)} · buy ${Math.round((up / (vp.total || 1)) * 100)}%`
+        : "Time at price (no volume)"
+      out += label(x0 + 2, yH - 6, `${vp.bars} bars · ${what}`, c)
+      out += hit(`M${x0},${yH}h${span}v${yL - yH}h${-span}Z`)
+      if (selected) {
+        // handles on the range edges, half way up the profile
+        const ym = (yH + yL) / 2
+        ;[a, b].forEach((p, i) => {
+          out += `<circle cx="${p.x}" cy="${ym}" r="5" fill="var(--background)" stroke="${c}" stroke-width="2" data-id="${d.id}" data-part="${i}" style="pointer-events:all;cursor:ew-resize"/>`
+        })
+      }
+      return `<g>${out}</g>`
     }
     case "long":
     case "short":
