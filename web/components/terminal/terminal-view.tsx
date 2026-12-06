@@ -9,6 +9,7 @@ import { ChartPanel } from "@/components/terminal/chart-panel"
 import { InstrumentPanel, SYMBOL } from "@/components/terminal/instrument-panel"
 import { OrderWindow, type OrderTicket } from "@/components/terminal/order-window"
 import { ReplayControls, ReplayStartCard } from "@/components/terminal/replay-controls"
+import { useQuickKeys } from "@/components/terminal/quick-order"
 import { JournalTab, PracticeControls, PracticeStartCard } from "@/components/practice/practice-panels"
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable"
 import { Button } from "@/components/ui/button"
@@ -60,7 +61,10 @@ export function TerminalView({ practice = false }: { practice?: boolean }) {
 
   const trade = (side: "BUY" | "SELL") => setTicket({ symbol: SYMBOL, side })
 
-  // left card column: a sidebar that closes for more chart room (button, ⌘/Ctrl+B, or drag it shut)
+  // ⌘/Ctrl + B / S / X: quick market buy / sell of the quick qty, exit everything
+  useQuickKeys(t, SYMBOL)
+
+  // left card column: a sidebar that closes for more chart room (button, ⌘/Ctrl+\, or drag it shut)
   const side = React.useRef<PanelImperativeHandle | null>(null)
   const [sideOpen, setSideOpen] = React.useState(true)
   const restoring = React.useRef(true)
@@ -79,7 +83,7 @@ export function TerminalView({ practice = false }: { practice?: boolean }) {
   }, [startClosed])
   React.useEffect(() => {
     const k = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "b") {
+      if ((e.metaKey || e.ctrlKey) && e.key === "\\") {
         e.preventDefault()
         toggleSide()
       }
@@ -94,7 +98,7 @@ export function TerminalView({ practice = false }: { practice?: boolean }) {
           {sideOpen ? <PanelLeftClose /> : <PanelLeftOpen />}
         </Button>
       </TooltipTrigger>
-      <TooltipContent side="bottom">{sideOpen ? "Close the side panel" : "Open the side panel"} · ⌘B</TooltipContent>
+      <TooltipContent side="bottom">{sideOpen ? "Close the side panel" : "Open the side panel"} · ⌘\</TooltipContent>
     </Tooltip>
   )
 

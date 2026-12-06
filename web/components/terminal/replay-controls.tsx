@@ -24,6 +24,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { api, ApiError, type Tick } from "@/lib/api"
 import { applyTick, send, useReplay } from "@/lib/replay-store"
 import { PresetSelect } from "@/components/terminal/presets"
+import { QuickQty } from "@/components/terminal/quick-order"
 
 const SPEEDS = [1, 5, 10, 30, 60, 120, 300, 600]
 
@@ -208,6 +209,7 @@ export function ReplayControls({ leading }: { leading?: React.ReactNode } = {}) 
     <div className="flex flex-wrap items-center gap-2 border-b py-1.5 pr-4 pl-2">
       {leading}
       <NewReplayDialog />
+      <QuickQty unit={t.contract?.NIFTY?.contract === "UNITS" ? "units" : "lots"} />
       <div className="ml-auto flex items-center gap-2">
         <Button size="sm" variant="outline" onClick={save}><Save className="size-4" /> Save to Results</Button>
       </div>

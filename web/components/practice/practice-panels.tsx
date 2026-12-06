@@ -7,6 +7,7 @@ import { toast } from "sonner"
 
 import { DatePicker } from "@/components/date-picker"
 import { START_TIMES, useDataDays, type Contract } from "@/components/terminal/replay-controls"
+import { QuickQty } from "@/components/terminal/quick-order"
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -202,6 +203,7 @@ export function PracticeControls({ leading }: { leading?: React.ReactNode }) {
           <span className="text-muted-foreground"> → {inr(live.cash_before + net)}</span>
         </span>
       )}
+      {t && <QuickQty unit={t.contract?.NIFTY?.contract === "UNITS" ? "units" : "lots"} />}
       <div className="ml-auto flex items-center gap-2">
         <Button size="sm" variant="outline" asChild><Link href="/journal"><BookOpenCheck /> Journal</Link></Button>
         {live ? (
