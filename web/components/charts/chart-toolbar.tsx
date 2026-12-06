@@ -18,7 +18,10 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { cn } from "@/lib/utils"
 
 export type Levels = { running: boolean; prevDay: boolean; open: boolean }
-export type Studies = { volume: boolean; delta: boolean; tpo: boolean; fvg: boolean; fvgHideFilled: boolean; fvgAllDays: boolean }
+export type Studies = {
+  volume: boolean; delta: boolean; tpo: boolean; fvg: boolean; fvgHideFilled: boolean; fvgAllDays: boolean
+  structure: boolean; bos: boolean; choch: boolean; swingLabels: boolean; orderBlocks: boolean; obHideBroken: boolean; smcAllDays: boolean
+}
 
 const TOOLS: { id: ToolType; label: string; hint: string; icon: LucideIcon }[][] = [
   [{ id: "cursor", label: "Cursor", hint: "Select, move and edit drawings", icon: MousePointer2 }],

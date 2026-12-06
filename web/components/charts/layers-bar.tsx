@@ -5,7 +5,7 @@ import Link from "next/link"
 import {
   Activity, AlignHorizontalJustifyStart, BookA, CheckCheck, Route, ArrowLeftRight, Ban, Baseline, BookOpen, Bot, CandlestickChart, ChartColumn,
   ChevronsUpDown, CircleDot, Columns3, DoorOpen, Grid3x3, History, LogIn, MoveVertical, PanelTop, RectangleHorizontal,
-  Settings2, Shield, SplitSquareVertical, Sunrise, Tags, TrendingUp, ChartBarBig, Crosshair, Zap, type LucideIcon,
+  Settings2, Shield, SplitSquareVertical, Waypoints, Boxes, Sunrise, Tags, TrendingUp, ChartBarBig, Crosshair, Zap, type LucideIcon,
 } from "lucide-react"
 import { toast } from "sonner"
 
@@ -344,6 +344,18 @@ export function LayersBar() {
         options={[
           { label: "Hide filled gaps", on: c.fvgHideFilled, onChange: chart("fvgHideFilled"), disabled: !c.fvg },
           { label: "Across days (off: current day)", on: c.fvgAllDays, onChange: chart("fvgAllDays"), disabled: !c.fvg },
+        ]} />
+      <Layer icon={Waypoints} label="Structure · BOS / CHoCH" hint="A close beyond the last swing high / low. With the trend it's a BOS (break of structure, green/red); against it a CHoCH (change of character, orange dashed): the trend may be turning. Swings: highest/lowest of 2 candles each side. From Market Lab." on={c.structure} onChange={chart("structure")}
+        options={[
+          { label: "BOS: break of structure", on: c.bos, onChange: chart("bos"), disabled: !c.structure },
+          { label: "CHoCH: change of character", on: c.choch, onChange: chart("choch"), disabled: !c.structure },
+          { label: "Swing labels (HH, HL, LH, LL)", on: c.swingLabels, onChange: chart("swingLabels"), disabled: !c.structure },
+          { label: "Across days (off: current day)", on: c.smcAllDays, onChange: chart("smcAllDays") },
+        ]} />
+      <Layer icon={Boxes} label="Order blocks" hint="For every BOS / CHoCH, the last opposite-colour candle before the move (the last red candle before an up break): where big orders went in. Drawn until a close goes through it; marked fresh or tested. From Market Lab." on={c.orderBlocks} onChange={chart("orderBlocks")}
+        options={[
+          { label: "Hide broken blocks", on: c.obHideBroken, onChange: chart("obHideBroken"), disabled: !c.orderBlocks },
+          { label: "Across days (off: current day)", on: c.smcAllDays, onChange: chart("smcAllDays") },
         ]} />
 
       <Separator className="my-1 w-6" />

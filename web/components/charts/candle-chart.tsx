@@ -27,6 +27,7 @@ import { toast } from "sonner"
 import { ChartToolbar, type Levels, type Studies } from "@/components/charts/chart-toolbar"
 import { COLORS, Mapper, ONE_CLICK, RISK_TOOLS, renderDrawing, riskLevels, riskStatus, type Drawing, type Point, type ToolType } from "@/components/charts/drawings"
 import { detectFvgs, renderFvgs, type Fvg } from "@/components/charts/fvg"
+import { detectStructure, renderStructure, type Structure } from "@/components/charts/smc"
 import { buildProfiles, renderProfiles, type TpoProfile } from "@/components/charts/tpo"
 import { HoverCard, type HoverInfo } from "@/components/charts/hover-card"
 import type { LayerCtx } from "@/components/charts/opening-lines"
@@ -264,13 +265,19 @@ export function CandleChart({
   const view = useToolbox().chart
   const levels: Levels = React.useMemo(() => ({ running: view.running, prevDay: view.prevDay, open: view.open }), [view.running, view.prevDay, view.open])
   const studies: Studies = React.useMemo(
-    () => ({ volume: showVolume && view.volume, delta: view.delta, tpo: view.tpo, fvg: view.fvg, fvgHideFilled: view.fvgHideFilled, fvgAllDays: view.fvgAllDays }),
-    [showVolume, view.volume, view.delta, view.tpo, view.fvg, view.fvgHideFilled, view.fvgAllDays],
+    () => ({
+      volume: showVolume && view.volume, delta: view.delta, tpo: view.tpo, fvg: view.fvg, fvgHideFilled: view.fvgHideFilled, fvgAllDays: view.fvgAllDays,
+      structure: view.structure, bos: view.bos, choch: view.choch, swingLabels: view.swingLabels, orderBlocks: view.orderBlocks,
+      obHideBroken: view.obHideBroken, smcAllDays: view.smcAllDays,
+    }),
+    [showVolume, view.volume, view.delta, view.tpo, view.fvg, view.fvgHideFilled, view.fvgAllDays,
+      view.structure, view.bos, view.choch, view.swingLabels, view.orderBlocks, view.obHideBroken, view.smcAllDays],
   )
   const deltaHist = React.useRef<ISeriesApi<"Histogram"> | null>(null)
   const deltaCum = React.useRef<ISeriesApi<"Line"> | null>(null)
   const profiles = React.useRef<TpoProfile[]>([])
   const fvgs = React.useRef<Fvg[]>([])
+  const structure = React.useRef<Structure | null>(null)
   const [cutInner, setCutInner] = React.useState(false)
   const cut = cutting ?? cutInner
   const cuttingCb = React.useRef(onCutting)
@@ -483,6 +490,7 @@ export function CandleChart({
     )
     profiles.current = studies.tpo ? buildProfiles(bars) : []
     fvgs.current = studies.fvg ? detectFvgs(bars) : []
+    structure.current = studies.structure || studies.orderBlocks ? detectStructure(bars) : null
     checkRisk.current(live.current)
     applyLevels()
     setLegend(bars.at(-1) ?? null)
@@ -507,7 +515,7 @@ export function CandleChart({
         c.timeScale().setVisibleLogicalRange({ from: idx - 1, to: idx - 1 + n })
       }
     }
-  }, [bars, sess, shadeData, studies.volume, studies.tpo, studies.fvg, applyLevels, focus])
+  }, [bars, sess, shadeData, studies.volume, studies.tpo, studies.fvg, studies.structure, studies.orderBlocks, applyLevels, focus])
 
   // ---------- delta pane ----------
   React.useEffect(() => {
@@ -618,6 +626,7 @@ export function CandleChart({
         }
         if (st.current.studies.tpo) profiles.current = buildProfiles(bs)
         if (st.current.studies.fvg) fvgs.current = detectFvgs(bs)
+        if (st.current.studies.structure || st.current.studies.orderBlocks) structure.current = detectStructure(bs)
         checkRisk.current(bs)
         setLegend(bar)
       },
@@ -670,6 +679,22 @@ export function CandleChart({
           (p) => s.priceToCoordinate(p),
           w,
           { hideFilled: st.current.studies.fvgHideFilled, bull: col("--profit"), bear: col("--loss"), bg: col("--background") },
+        )
+      }
+      const sm = st.current.studies
+      if ((sm.structure || sm.orderBlocks) && structure.current) {
+        const lastDay = focusRef.current?.day ?? Math.floor((live.current.at(-1)?.time ?? 0) / DAY)
+        markup += renderStructure(
+          structure.current,
+          (t) => m.timeToX(t),
+          (p) => s.priceToCoordinate(p),
+          w,
+          {
+            bos: sm.structure && sm.bos, choch: sm.structure && sm.choch, swings: sm.structure && sm.swingLabels,
+            blocks: sm.orderBlocks, hideBroken: sm.obHideBroken,
+            bull: col("--profit"), bear: col("--loss"), choch_: col("--choch"), muted: col("--muted-foreground"), bg: col("--background"),
+          },
+          sm.smcAllDays ? -Infinity : lastDay * DAY,
         )
       }
       if (layersRef.current) {

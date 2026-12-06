@@ -122,6 +122,14 @@ export type ToolboxSettings = {
     fvg: boolean
     fvgHideFilled: boolean
     fvgAllDays: boolean
+    // market structure (ported from Market Lab): BOS / CHoCH and order blocks
+    structure: boolean // BOS / CHoCH lines
+    bos: boolean
+    choch: boolean
+    swingLabels: boolean // HH / HL / LH / LL at each swing
+    orderBlocks: boolean
+    obHideBroken: boolean
+    smcAllDays: boolean // off: the current day only
   }
 }
 
@@ -142,6 +150,7 @@ export const DEFAULTS: ToolboxSettings = {
   chart: {
     candleCard: true, legend: true, sessions: true, running: true, prevDay: true, open: true, trades: true,
     volume: true, delta: false, tpo: false, fvg: false, fvgHideFilled: false, fvgAllDays: false,
+    structure: false, bos: true, choch: true, swingLabels: false, orderBlocks: false, obHideBroken: true, smcAllDays: false,
   },
 }
 
