@@ -1,0 +1,225 @@
+"use client"
+// Strategy toolbox: which of our own strategy rules (and chart helpers) are switched on.
+// Saved in localStorage and shared by the chart and the toolbox panel.
+import { useSyncExternalStore } from "react"
+
+export type OpeningSetup = {
+  date: string
+  first: Candle
+  second: Candle
+  combo: string
+  doji: boolean
+  start: number | null
+  source: "low" | "high" | null
+}
+type Candle = { open: number; high: number; low: number; close: number; colour: "green" | "red" | "doji" }
+
+export type ToolboxSettings = {
+  opening: {
+    enabled: boolean
+    combo: boolean // label the two opening candles
+    startLine: boolean
+    doji: boolean // mark doji days as "no trades"
+    levels: boolean
+    step: number
+    band: boolean
+    bandPts: number
+    moves: boolean // mark closes that break past a level's band
+    allDays: boolean // draw every loaded day, not just the latest
+    labels: boolean // level labels (+50, −100 ...) at the left
+    bandLabels: boolean // ±15 labels on the band edges
+  }
+  /** Entry / exit rules (sent to the engine as its Rules). */
+  trade: {
+    e1: boolean // E1 signals on the chart
+    zones: boolean // target / stop zones for each trade
+    skipped: boolean // signals the rule stack skipped, with the reason
+    outcomes: boolean // right / wrong mark on each prediction
+    cross: "open" | "prev_close" | "wick"
+    timeframe: number
+    direction: "both" | "long" | "short"
+    target: "next_level" | "none"
+    stop: "opposite_level" | "level_band" | "points"
+    stopPts: number // points from the entry price
+    waitCandles: number // candles to wait before the points stop counts
+    check: "past_stop" | "not_in_profit" // at the last waiting candle's close, exit if...
+    hardStop: "opposite_level" | "none" // safety stop while waiting
+    targetFill: "touch" | "close" // target hit by a wick, or only by a close
+    paths: boolean // planned vs actual path for each trade
+    stopOrder: "SL-M" | "SL"
+    fill: "next_open" | "signal_close"
+    lots: number // lots (futures) or units (small size) per trade
+    size: "fixed" | "max" // fixed: `lots` each time · max: as many as the free margin allows
+    maxTrades: number
+    noRoom: boolean
+    onOpposite: "ignore" | "exit" | "reverse"
+    entryUntil: string
+    // value area (V1-V4)
+    va: boolean // value-area entries on (and drawn)
+    vaLines: boolean // POC / VAH / VAL lines and the value-area shading
+    vaBars: boolean // the profile's rows, sideways
+    vaReject: boolean // V1/V2
+    vaAccept: boolean // V3
+    vaFailed: boolean // V4
+    vaMode: "prev_day" | "developing"
+    vaTarget: "poc" | "level"
+    vaTimeframe: number
+    vaHold: number
+    vaStopBuffer: number
+    vaBucket: number
+    vaPct: number
+  }
+  /** Everything else drawn on the chart. */
+  chart: {
+    candleCard: boolean
+    legend: boolean // OHLC line at the top left
+    sessions: boolean // shading of the strategy session windows
+    running: boolean // running day high / low
+    prevDay: boolean // PDH / PDL / PDC
+    open: boolean // today's open
+    trades: boolean // order fills, position and pending-order lines
+    volume: boolean
+    delta: boolean
+    tpo: boolean
+    fvg: boolean
+    fvgHideFilled: boolean
+    fvgAllDays: boolean
+  }
+}
+
+export const DEFAULTS: ToolboxSettings = {
+  opening: { enabled: true, combo: true, startLine: true, doji: true, levels: true, step: 50, band: true, bandPts: 15, moves: true, allDays: false, labels: true, bandLabels: false },
+  trade: {
+    e1: true, zones: true, skipped: false, outcomes: true, cross: "open", timeframe: 1, direction: "both", target: "next_level",
+    stop: "opposite_level", stopPts: 15, waitCandles: 5, check: "past_stop", hardStop: "opposite_level", targetFill: "touch",
+    paths: true, stopOrder: "SL-M", fill: "next_open", lots: 1, size: "fixed", maxTrades: 3, noRoom: true,
+    onOpposite: "ignore", entryUntil: "15:00",
+    va: false, vaLines: true, vaBars: true, vaReject: true, vaAccept: false, vaFailed: true, vaMode: "prev_day", vaTarget: "poc",
+    vaTimeframe: 5, vaHold: 2, vaStopBuffer: 2, vaBucket: 5, vaPct: 70,
+  },
+  chart: {
+    candleCard: true, legend: true, sessions: true, running: true, prevDay: true, open: true, trades: true,
+    volume: true, delta: false, tpo: false, fvg: false, fvgHideFilled: false, fvgAllDays: false,
+  },
+}
+
+const KEY = "nselab.toolbox"
+let settings: ToolboxSettings = DEFAULTS
+let loaded = false
+let setupsList: OpeningSetup[] = []
+let lastClose: number | null = null
+const listeners = new Set<() => void>()
+const emit = () => listeners.forEach((l) => l())
+
+function load() {
+  if (loaded || typeof window === "undefined") return
+  loaded = true
+  try {
+    const s = JSON.parse(localStorage.getItem(KEY) || "{}")
+    const oldStudies = JSON.parse(localStorage.getItem("nselab.studies") || "{}") // before the toolbox existed
+    settings = {
+      opening: { ...DEFAULTS.opening, ...s.opening },
+      chart: { ...DEFAULTS.chart, ...oldStudies, ...s.chart },
+      trade: { ...DEFAULTS.trade, ...s.trade },
+    }
+  } catch {}
+}
+
+function subscribe(l: () => void) {
+  listeners.add(l)
+  return () => {
+    listeners.delete(l)
+  }
+}
+
+export function useToolbox() {
+  load()
+  return useSyncExternalStore(subscribe, () => settings, () => DEFAULTS)
+}
+
+export function setToolbox<K extends keyof ToolboxSettings>(group: K, patch: Partial<ToolboxSettings[K]>) {
+  load()
+  settings = { ...settings, [group]: { ...settings[group], ...patch } }
+  try {
+    localStorage.setItem(KEY, JSON.stringify(settings))
+  } catch {}
+  emit()
+}
+
+/** The chart publishes the setups it fetched and the latest close so the toolbox can show "on this day". */
+export function publishOpening(list: OpeningSetup[], close: number | null) {
+  if (list === setupsList && close === lastClose) return
+  setupsList = list
+  lastClose = close
+  snap = { setups: setupsList, close: lastClose }
+  emit()
+}
+let snap: { setups: OpeningSetup[]; close: number | null } = { setups: [], close: null }
+const EMPTY = { setups: [] as OpeningSetup[], close: null as number | null }
+export function useOpeningDay() {
+  return useSyncExternalStore(subscribe, () => snap, () => EMPTY)
+}
+
+/** The engine's Rules for the current toolbox settings. */
+export function engineRules(s: ToolboxSettings) {
+  const t = s.trade
+  return {
+    step: s.opening.step, band: s.opening.bandPts, entry_e1: t.e1, cross: t.cross, timeframe: t.timeframe,
+    direction: t.direction, target: t.target, stop: t.stop, stop_pts: t.stopPts,
+    wait_candles: t.stop === "points" ? t.waitCandles : 0, check: t.check, hard_stop: t.hardStop, target_fill: t.targetFill, stop_order: t.stopOrder, fill: t.fill, lots: t.lots, size: t.size,
+    max_trades: t.maxTrades, no_room: t.noRoom, on_opposite: t.onOpposite, entry_until: t.entryUntil,
+    entry_va: t.va, va_reject: t.vaReject, va_accept: t.vaAccept, va_failed: t.vaFailed, va_profile: t.vaMode, va_target: t.vaTarget,
+    va_timeframe: t.vaTimeframe, va_hold: t.vaHold, va_stop_buffer: t.vaStopBuffer, va_bucket: t.vaBucket, va_pct: t.vaPct,
+  }
+}
+
+export type StrategySignal = {
+  time: string; time_chart: number; closed_at: string; side: "BUY" | "SELL"; level: number; target: number | null; stop: number
+  close: number; why?: string; va?: { poc: number; vah: number; val: number }; status: "entered" | "skipped" | "rejected" | "exit only"; reason?: string; rule: string
+  outcome?: "right" | "wrong" | "open" | "pending"; outcome_points?: number; mfe?: number; mae?: number
+  minutes?: number | null; resolved_at?: string | null; resolved_chart?: number | null
+}
+export type PredictionBlock = { right: number; wrong: number; open: number; pending: number; total: number; accuracy: number | null; points: number; avg_mfe: number | null; avg_mae: number | null }
+export type StrategyPlan = {
+  signals: StrategySignal[]; trades: StrategyTrade[]
+  predictions?: { all: PredictionBlock; entered: PredictionBlock; skipped: PredictionBlock }
+}
+
+let plan: StrategyPlan = { signals: [], trades: [] }
+/** The chart publishes what the rules did so the Signals tab can list it. */
+export function publishPlan(p: StrategyPlan) {
+  plan = p
+  emit()
+}
+const EMPTY_PLAN: StrategyPlan = { signals: [], trades: [] }
+export function usePlan() {
+  return useSyncExternalStore(subscribe, () => plan, () => EMPTY_PLAN)
+}
+export type StrategyTrade = {
+  direction: "LONG" | "SHORT"; qty: number; entry_ts: string; entry_chart: number; entry_price: number
+  exit_ts: string | null; exit_chart: number | null; exit_price: number; exit_reason: string; points: number
+  gross: number; charges: number; net: number; level: number; target: number | null; stop: number; signal_close: number
+  signal_ts?: string; signal_chart?: number | null; hard_stop?: number | null; rule?: string
+}
+
+// the trade picked on the chart or in the Signals tab (by entry time)
+let selectedTrade: string | null = null
+let scrollAsk = 0
+/** scroll: also bring it into view on the chart (picked from a list, not from the chart itself). */
+export function selectTrade(key: string | null, scroll = false) {
+  selectedTrade = key
+  if (scroll) scrollAsk++
+  emit()
+}
+export function useScrollAsk() {
+  return useSyncExternalStore(subscribe, () => scrollAsk, () => 0)
+}
+export function useSelectedTrade() {
+  return useSyncExternalStore(subscribe, () => selectedTrade, () => null)
+}
+
+/** Current settings, outside React. */
+export function getToolbox() {
+  load()
+  return settings
+}

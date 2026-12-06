@@ -38,6 +38,7 @@ class BacktestConfig:
     slippage_pct: float = 0.01
     flat_at_session_end: bool = True
     squareoff_time: str = "15:20"
+    contract: str = "FUT"            # FUT (lots) | UNITS (single units, equity MIS rules)
     name: str = ""
 
 
@@ -54,7 +55,7 @@ class Backtest:
         self.tf_min = TIMEFRAMES[cfg.timeframe]
         h, m = cfg.squareoff_time.split(":")
         self.squareoff_min = int(h) * 60 + int(m)
-        self.broker = SimBroker(cfg.capital, cfg.slippage_pct)
+        self.broker = SimBroker(cfg.capital, cfg.slippage_pct, contract=cfg.contract)
         self.decisions: dict[str, dict[pd.Timestamp, tuple]] = {}
         self.pending_entry: dict[str, dict] = {}
         self.session_trades: dict[tuple, int] = {}
@@ -87,7 +88,7 @@ class Backtest:
 
     # ----- sizing -----
     def _qty(self, sym: str, price: float, stop_dist: float) -> int:
-        ins = instruments.get(sym)
+        ins = self.broker.ins(sym)
         b = self.broker
         mp = b.margin_pct(ins, self.cfg.product) / 100
         mode, v = self.cfg.sizing, self.cfg.sizing_value
@@ -117,6 +118,8 @@ class Backtest:
 
     # ----- main loop -----
     def run(self) -> dict:
+        if hasattr(self.strategy, "rules"):
+            return self._run_trader()
         data = self._prepare()
         b = self.broker
         eq_ts, eq_val = [], []
@@ -182,6 +185,61 @@ class Backtest:
             if eq_val:
                 eq_val[-1] = b.equity()
         return self._result(eq_ts, eq_val, days)
+
+    def _run_trader(self) -> dict:
+        """Strategies with their own rule engine (opening lines): a Trader per symbol places the orders."""
+        from .opening_lines import Trader
+        b = self.broker
+        rules = self.strategy.rules()
+        rules.product = self.cfg.product
+        # size comes from the Lab's Capital & sizing card: fixed lots/units, otherwise as many as margin allows
+        if self.cfg.sizing == "fixed_qty":
+            rules.size, rules.lots = "fixed", max(1, int(self.cfg.sizing_value))
+        else:
+            rules.size = "max"
+        eq_ts, eq_val, days = [], [], []
+        start = pd.Timestamp(self.cfg.start)
+        for sym in self.cfg.symbols:
+            instruments.get(sym)
+            bars = load_bars(sym, (start - pd.Timedelta(days=5)).date(), self.cfg.end)
+            if bars.empty:
+                continue
+            months = read_meta(sym)["months"]
+            self.sources[sym] = {months.get(m, "?") for m in bars["ts"].dt.strftime("%Y-%m").unique()}
+            sessions = None if self.cfg.sessions in ("", "all", "full", None) else self.sessions
+            t = Trader(b, sym, rules, sessions=sessions, flat_at_session_end=self.cfg.flat_at_session_end)
+            t.warm(bars[bars["ts"] < start])
+            live = bars[bars["ts"] >= start]
+            day_groups = list(live.groupby(live["ts"].dt.normalize()))
+            for di, (day, g) in enumerate(day_groups):
+                if self.progress and di % 5 == 0:
+                    self.progress(di, len(day_groups), day.date().isoformat())
+                days.append(day)
+                for row in g.itertuples(index=False):
+                    bar = (row.open, row.high, row.low, row.close)
+                    b.now = row.ts
+                    fills = b.process_bar(sym, row.ts, *bar)
+                    t.on_bar(row.ts, bar, fills)
+                    eq_ts.append(row.ts)
+                    eq_val.append(b.equity())
+                last = g["ts"].iloc[-1] + pd.Timedelta(minutes=1)
+                if b.net_qty(sym):
+                    b.square_off(sym, last, reason="end of data")
+                for o in list(b.orders.values()):
+                    if o.symbol == sym and o.status in ("OPEN", "TRIGGER PENDING"):
+                        b.cancel_order(o.id, "end of day")
+                if eq_val:
+                    eq_val[-1] = b.equity()
+            from .opening_lines import grade, prediction_stats
+            self.skipped = {"signals": len(t.signals),
+                            "skipped": sum(1 for s in t.signals if s["status"] == "skipped")}
+            self.predictions = prediction_stats(grade(t.signals, live, rules))
+        if not days:
+            raise ValueError("No bars for the chosen symbols/date range. Add a CSV on the Data page.")
+        days = sorted(set(days))
+        res = self._result(eq_ts, eq_val, days)
+        res["summary"]["predictions"] = getattr(self, "predictions", None)
+        return res
 
     def _maybe_enter(self, sym, signal, sig_stop, atr_v, close, ts, close_min):
         p = self.strategy.params

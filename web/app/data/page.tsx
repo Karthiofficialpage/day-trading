@@ -19,9 +19,14 @@ import { fmtDate, integer } from "@/lib/format"
 import { refreshInstruments } from "@/lib/use-instruments"
 import { cn } from "@/lib/utils"
 
-type FileRow = { file: string; symbol: string | null; size: number; modified: number; imported: boolean; rows: number | null }
-type Status = { symbols: { symbol: string; first: string | null; last: string | null; days: number; full_days: number; bars: number }[]; files: FileRow[] }
-type Coverage = { days: Record<string, number>; gaps: { missing: string[]; partial: Record<string, number>; special_sessions: string[] } }
+type TvSummary = { days: number; bars: number; first?: string; last?: string; new_days: number; replaced_days: number; opening_differs: number; max_opening_diff: number }
+type FileRow = { file: string; symbol: string | null; kind: "csv" | "tradingview"; size: number; modified: number; imported: boolean; rows: number | null; summary?: TvSummary | null }
+type Status = { symbols: { symbol: string; first: string | null; last: string | null; days: number; full_days: number; bars: number; tradingview_days: number }[]; files: FileRow[] }
+type Coverage = { days: Record<string, number>; day_source?: Record<string, string>; gaps: { missing: string[]; partial: Record<string, number>; special_sessions: string[] } }
+
+const tvText = (s: TvSummary) =>
+  `${s.days} days ${s.first ?? ""} → ${s.last ?? ""}: ${s.new_days} new, ${s.replaced_days} replaced. ` +
+  (s.replaced_days ? `09:15 candle differed on ${s.opening_differs} of them (max ${s.max_opening_diff} pts).` : "")
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
@@ -65,8 +70,9 @@ function DataPage() {
     fd.append("file", file)
     const r = await fetch(`${ENGINE}/data/import-csv`, { method: "POST", body: fd })
     const b = await r.json()
-    if (r.ok) toast.success(`Imported ${integer(b.rows)} NIFTY bars`)
-    else toast.error(b.detail)
+    if (!r.ok) toast.error(b.detail)
+    else if (b.kind === "tradingview") toast.success("TradingView export imported", { description: tvText(b), duration: 12000 })
+    else toast.success(`Imported ${integer(b.rows)} NIFTY bars`)
     refreshInstruments()
     load()
   }
@@ -88,7 +94,7 @@ function DataPage() {
         <Kpi label="Bars stored" value={integer(s?.bars)} footer="NIFTY 50 · 1-minute" sub="IST, 09:15 – 15:30" />
         <Kpi label="From" value={s?.first ? fmtDate(s.first, { month: "short", year: "numeric" }) : "—"} footer={s?.first ?? "No data yet"} sub="first trading day" />
         <Kpi label="To" value={s?.last ? fmtDate(s.last, { day: "numeric", month: "short" }) : "—"} footer={s?.last ?? ""} sub="last trading day" />
-        <Kpi label="Trading days" value={integer(s?.days)} footer={`${integer(s?.full_days)} complete days`} sub="375 bars = complete day" />
+        <Kpi label="Trading days" value={integer(s?.days)} footer={`${integer(s?.full_days)} complete · ${integer(s?.tradingview_days)} from TradingView`} sub="375 bars = complete day" />
       </KpiGrid>
 
       {job && (
@@ -117,8 +123,14 @@ function DataPage() {
                 <TableBody>
                   {(status?.files ?? []).map((f) => (
                     <TableRow key={f.file}>
-                      <TableCell className="font-medium">{f.file}</TableCell>
-                      <TableCell>{f.symbol ? <Badge variant="secondary">{f.symbol === "NIFTY" ? "NIFTY 50" : f.symbol}</Badge> : <span className="text-muted-foreground">not recognised</span>}</TableCell>
+                      <TableCell className="font-medium">
+                        {f.file}
+                        {f.summary && <div className="text-muted-foreground text-xs font-normal">{tvText(f.summary)}</div>}
+                      </TableCell>
+                      <TableCell className="space-x-1">
+                        {f.symbol ? <Badge variant="secondary">{f.symbol === "NIFTY" ? "NIFTY 50" : f.symbol}</Badge> : <span className="text-muted-foreground">not recognised</span>}
+                        {f.kind === "tradingview" && <Badge variant="outline">TradingView</Badge>}
+                      </TableCell>
                       <TableCell className="text-right">{(f.size / 1e6).toFixed(1)} MB</TableCell>
                       <TableCell className="text-right">{integer(f.rows)}</TableCell>
                       <TableCell>
@@ -138,18 +150,27 @@ function DataPage() {
             </TableFrame>
           </CardContent>
           <CardFooter className="text-muted-foreground gap-2 text-sm">
-            <FolderOpen className="size-4" /> Name files after the instrument (<code>NIFTY 50_*.csv</code>). Columns: date, open, high, low, close, volume.
+            <FolderOpen className="size-4 shrink-0" />
+            <span>Our CSV: named after the instrument (<code>NIFTY 50_*.csv</code>), columns date, open, high, low, close, volume. TradingView exports go in <code>data/tradingview/</code> and win on the days they cover.</span>
           </CardFooter>
         </Card>
 
         <Card>
           <CardHeader>
             <CardTitle>Upload a CSV</CardTitle>
-            <CardDescription>Replaces the stored NIFTY 50 bars with this file</CardDescription>
+            <CardDescription>A TradingView export replaces only the days it covers. Our own CSV format replaces all NIFTY 50 bars.</CardDescription>
           </CardHeader>
-          <CardContent className="space-y-2">
-            <Label htmlFor="csv">File</Label>
-            <Input id="csv" type="file" accept=".csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+          <CardContent className="space-y-3">
+            <div className="space-y-2">
+              <Label htmlFor="csv">File</Label>
+              <Input id="csv" type="file" accept=".csv" onChange={(e) => setFile(e.target.files?.[0] ?? null)} />
+            </div>
+            <ol className="text-muted-foreground list-decimal space-y-1 pl-4 text-xs">
+              <li>On TradingView open <b>NSE:NIFTY</b> on the <b>1-minute</b> chart.</li>
+              <li>Scroll left to load as many days as you want (the export holds what the chart has loaded).</li>
+              <li>Chart menu (arrow next to the layout name) → <b>Export chart data…</b>, any time format.</li>
+              <li>Upload the file here. Indicator columns are ignored.</li>
+            </ol>
           </CardContent>
           <CardFooter>
             <Button className="w-full" disabled={!file} onClick={upload}><FileUp /> Import</Button>
@@ -161,7 +182,7 @@ function DataPage() {
         <Card>
           <CardHeader>
             <CardTitle>{year} coverage</CardTitle>
-            <CardDescription>Each square is a trading day. Green = complete, dark = partial day, faded = missing.</CardDescription>
+            <CardDescription>Each square is a trading day. Green = complete, dark = partial day, faded = missing. A ring = from TradingView.</CardDescription>
             <CardAction className="flex gap-2">
               <Badge variant="outline" className="num">{missing.length} missing</Badge>
               <Badge variant="outline" className="num">{partial.length} partial</Badge>
@@ -183,15 +204,16 @@ function DataPage() {
                       const wk = d.getDay() === 0 || d.getDay() === 6
                       const c = days[iso]
                       const miss = missing.includes(iso)
+                      const tv = cov?.day_source?.[iso] === "tradingview"
                       return (
                         <Tooltip key={iso}>
                           <TooltipTrigger asChild>
                             <span
-                              className={cn("block size-3.5 rounded-[3px]", !c && (wk ? "bg-transparent" : miss ? "bg-muted" : "bg-muted/40"))}
+                              className={cn("block size-3.5 rounded-[3px]", !c && (wk ? "bg-transparent" : miss ? "bg-muted" : "bg-muted/40"), tv && "ring-foreground/60 ring-1 ring-offset-1")}
                               style={{ background: c ? (c >= 370 ? heat(1, 1) : "color-mix(in oklch, var(--chart-4) 80%, transparent)") : undefined }}
                             />
                           </TooltipTrigger>
-                          <TooltipContent className="num">{fmtDate(iso, { weekday: "short", day: "numeric", month: "short" })}: {c ? `${c} bars` : wk ? "weekend" : miss ? "missing" : "holiday / no session"}</TooltipContent>
+                          <TooltipContent className="num">{fmtDate(iso, { weekday: "short", day: "numeric", month: "short" })}: {c ? `${c} bars${tv ? " · TradingView" : ""}` : wk ? "weekend" : miss ? "missing" : "holiday / no session"}</TooltipContent>
                         </Tooltip>
                       )
                     })}

@@ -137,7 +137,8 @@ class OrderError(ValueError):
 
 class SimBroker:
     def __init__(self, capital: float, slippage_pct: float = 0.01,
-                 on_event: Callable[[str, dict], None] | None = None):
+                 on_event: Callable[[str, dict], None] | None = None, contract: str = "FUT"):
+        self.contract = contract
         self.opening_capital = float(capital)
         self.slippage_pct = float(slippage_pct)
         self.on_event = on_event
@@ -159,7 +160,7 @@ class SimBroker:
             self.on_event(kind, payload)
 
     def ins(self, symbol: str) -> Instrument:
-        return instruments.get(symbol)
+        return instruments.contract(symbol, self.contract)
 
     def margin_pct(self, ins: Instrument, product: str) -> float:
         if product == "CNC":
@@ -248,7 +249,7 @@ class SimBroker:
             pos = self.position(symbol, product).qty
             reducible = abs(pos) if (pos > 0 and side == "SELL") or (pos < 0 and side == "BUY") else 0
             o.meta["opening_qty"] = max(0, qty - reducible)
-            if need > self.available() + 1e-6:
+            if need > 0 and need > self.available() + 1e-6:   # exits that only reduce a position need no margin
                 raise OrderError(f"Insufficient funds. Required margin ₹{need:,.2f}, available ₹{self.available():,.2f}")
             o.status = "TRIGGER PENDING" if order_type in ("SL", "SL-M") else "OPEN"
         except (OrderError, KeyError) as e:
@@ -455,9 +456,10 @@ class SimBroker:
         return [o.as_dict() for o in sorted(self.orders.values(), key=lambda x: x.id, reverse=True)]
 
 
-def estimate(symbol: str, side: str, qty: int, price: float, product: str, day: dt.date | None = None) -> dict:
+def estimate(symbol: str, side: str, qty: int, price: float, product: str, day: dt.date | None = None,
+             contract: str = "FUT") -> dict:
     """Margin + round-trip charge estimate for the order window."""
-    ins = instruments.get(symbol)
+    ins = instruments.contract(symbol, contract)
     day = day or dt.date.today()
     other = "SELL" if side == "BUY" else "BUY"
     c1 = order_charges(ins.segment, product, side, qty, price, day)

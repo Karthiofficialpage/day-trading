@@ -1,20 +1,20 @@
 @echo off
-REM One-click start for Windows: double-click this file.
+REM One-click start for Windows: double-click this file. Builds the web UI (only when the code changed)
+REM and runs the production build, not the dev server.
 setlocal
 cd /d "%~dp0"
 set PATH=%USERPROFILE%\.local\bin;%PATH%
 
 REM Already running (double-clicked twice)? Then just open it.
 if not exist .run mkdir .run
-if exist web\.next\dev\lock (
-  for /f "usebackq delims=" %%u in (`powershell -NoProfile -Command "$l=Get-Content 'web\.next\dev\lock' -Raw | ConvertFrom-Json; if(Get-Process -Id $l.pid -ErrorAction SilentlyContinue){$l.appUrl}"`) do set RUNNING_URL=%%u
+if exist .run\ports.bat call .run\ports.bat
+if defined RUN_WEB_PORT (
+  tasklist /FI "WINDOWTITLE eq nselab web*" 2>nul | find /i "cmd.exe" >nul
+  if not errorlevel 1 set RUNNING_URL=http://localhost:%RUN_WEB_PORT%
 )
 if defined RUNNING_URL (
-  if exist .run\ports.bat call .run\ports.bat
-  if defined RUN_ENGINE_PORT (
-    powershell -NoProfile -Command "try{Invoke-WebRequest -UseBasicParsing http://localhost:%RUN_ENGINE_PORT%/health | Out-Null; exit 0}catch{exit 1}"
-    if errorlevel 1 start "nselab engine" /min cmd /c "cd /d "%~dp0engine" && uv run uvicorn nselab.api:app --host 127.0.0.1 --port %RUN_ENGINE_PORT% --log-level warning"
-  )
+  powershell -NoProfile -Command "try{Invoke-WebRequest -UseBasicParsing http://localhost:%RUN_ENGINE_PORT%/health | Out-Null; exit 0}catch{exit 1}"
+  if errorlevel 1 start "nselab engine" /min cmd /c "cd /d "%~dp0engine" && uv run uvicorn nselab.api:app --host 127.0.0.1 --port %RUN_ENGINE_PORT% --log-level warning"
   echo [nselab] Already running. Opening %RUNNING_URL%
   start "" %RUNNING_URL%
   exit /b 0
@@ -22,7 +22,9 @@ if defined RUNNING_URL (
 
 REM Pick the first free port at or above the defaults, so a busy port never blocks the start.
 set "FREEPORT=$l=[Net.NetworkInformation.IPGlobalProperties]::GetIPGlobalProperties().GetActiveTcpListeners().Port; $p=[int]$env:START; while($l -contains $p){$p++}; $p"
+REM The engine's address is built into the web app, so keep last build's engine port when it is free.
 set START=8765
+if exist web\.next\nselab-engine-port set /p START=<web\.next\nselab-engine-port
 for /f %%p in ('powershell -NoProfile -Command "%FREEPORT%"') do set ENGINE_PORT=%%p
 set START=3210
 for /f %%p in ('powershell -NoProfile -Command "%FREEPORT%"') do set WEB_PORT=%%p
@@ -62,9 +64,12 @@ if not exist web\node_modules (
 echo [nselab] Starting engine on http://localhost:%ENGINE_PORT%
 start "nselab engine" /min cmd /c "cd /d "%~dp0engine" && uv run uvicorn nselab.api:app --host 127.0.0.1 --port %ENGINE_PORT% --log-level warning"
 
+pushd web
+call node scripts\build-if-needed.mjs %ENGINE_PORT% || (echo [nselab] Web build failed, see above. & popd & pause & exit /b 1)
+popd
+
 echo [nselab] Starting web UI on http://localhost:%WEB_PORT%
-set "NEXT_PUBLIC_ENGINE_URL=http://localhost:%ENGINE_PORT%"
-start "nselab web" /min cmd /c "cd /d "%~dp0web" && npx next dev -p %WEB_PORT%"
+start "nselab web" /min cmd /c "cd /d "%~dp0web" && npx next start -p %WEB_PORT%"
 
 powershell -NoProfile -Command "for($i=0;$i -lt 180;$i++){try{Invoke-WebRequest -UseBasicParsing http://localhost:%WEB_PORT% | Out-Null; break}catch{Start-Sleep 1}}"
 start "" http://localhost:%WEB_PORT%

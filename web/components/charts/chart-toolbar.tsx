@@ -2,14 +2,15 @@
 
 import * as React from "react"
 import {
-  Camera, Eraser, Expand, Eye, EyeOff, Layers, Lock, LockOpen, Magnet, Minus, MousePointer2, MoveRight, MoveUpRight,
+  Camera, Eraser, Expand, Eye, EyeOff, Lock, LockOpen, Magnet, Minus, MousePointer2, MoveRight, MoveUpRight,
   Palette, Rows3, Ruler, Scissors, SeparatorVertical, Slash, Square, Target, Trash2, TrendingDown, TrendingUp, Type, type LucideIcon,
 } from "lucide-react"
 
 import { COLORS, type ToolType } from "@/components/charts/drawings"
+import { Rail, RailRow } from "@/components/charts/rail"
 import { Button } from "@/components/ui/button"
 import {
-  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuGroup, DropdownMenuLabel, DropdownMenuRadioGroup, DropdownMenuRadioItem, DropdownMenuSeparator, DropdownMenuTrigger,
+  DropdownMenu, DropdownMenuContent, DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { Separator } from "@/components/ui/separator"
 import { Toggle } from "@/components/ui/toggle"
@@ -41,15 +42,17 @@ const TOOLS: { id: ToolType; label: string; hint: string; icon: LucideIcon }[][]
   ],
 ]
 
-function Tip({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+export function Tip({ label, hint, side = "right", children }: { label: string; hint?: React.ReactNode; side?: "left" | "right"; children: React.ReactNode }) {
   return (
+    <RailRow label={label.split(" · ")[0]}>
     <Tooltip>
       <TooltipTrigger asChild>{children}</TooltipTrigger>
-      <TooltipContent side="right">
-        <div className="font-medium">{label}</div>
-        {hint && <div className="opacity-70">{hint}</div>}
+      <TooltipContent side={side} className="max-w-[min(24rem,calc(100vw-2rem))] gap-1.5">
+        <div className="text-[0.8125rem] font-semibold">{label}</div>
+        {hint && <div className="opacity-80">{hint}</div>}
       </TooltipContent>
     </Tooltip>
+    </RailRow>
   )
 }
 
@@ -59,14 +62,12 @@ export function ChartToolbar(p: {
   locked: boolean; onLocked: (v: boolean) => void
   hidden: boolean; onHidden: (v: boolean) => void
   color: string; onColor: (c: string) => void
-  levels: Levels; onLevels: (l: Levels) => void
-  studies: Studies; onStudies: (s: Studies) => void; hasVolume: boolean
   cut: boolean; onCut?: (v: boolean) => void
   hasSelection: boolean; count: number
   onDelete: () => void; onClear: () => void; onFit: () => void; onScreenshot: () => void
 }) {
   return (
-    <div className="bg-background flex w-11 shrink-0 flex-col items-center gap-1 overflow-y-auto border-r py-2">
+    <Rail side="left" storageKey="tools">
       {p.onCut && (
         <>
           <Tip label="Bar replay" hint="Click a bar to replay the market from that moment">
@@ -111,59 +112,6 @@ export function ChartToolbar(p: {
           ))}
         </DropdownMenuContent>
       </DropdownMenu>
-      <DropdownMenu>
-        <Tip label="Studies & levels" hint="Volume, Delta, TPO, FVG, running day high/low, previous day">
-          <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon-lg" aria-label="Day levels"><Layers /></Button>
-          </DropdownMenuTrigger>
-        </Tip>
-        <DropdownMenuContent side="right" align="start" className="w-72">
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>Studies</DropdownMenuLabel>
-            <DropdownMenuCheckboxItem checked={p.studies.volume} onCheckedChange={(v) => p.onStudies({ ...p.studies, volume: !!v })} onSelect={(e) => e.preventDefault()}>
-              Volume{!p.hasVolume && <span className="text-muted-foreground ml-auto pl-3">none in data</span>}
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem checked={p.studies.delta} onCheckedChange={(v) => p.onStudies({ ...p.studies, delta: !!v })} onSelect={(e) => e.preventDefault()}>
-              Delta{!p.hasVolume && <span className="text-muted-foreground ml-auto pl-3">price delta</span>}
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem checked={p.studies.tpo} onCheckedChange={(v) => p.onStudies({ ...p.studies, tpo: !!v })} onSelect={(e) => e.preventDefault()}>
-              TPO profile (POC, value area)
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem checked={p.studies.fvg} onCheckedChange={(v) => p.onStudies({ ...p.studies, fvg: !!v })} onSelect={(e) => e.preventDefault()}>
-              Fair value gaps (FVG)
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem disabled={!p.studies.fvg} checked={p.studies.fvgHideFilled} onCheckedChange={(v) => p.onStudies({ ...p.studies, fvgHideFilled: !!v })} onSelect={(e) => e.preventDefault()}>
-              <span className="pl-3">Hide filled gaps</span>
-            </DropdownMenuCheckboxItem>
-          </DropdownMenuGroup>
-          <DropdownMenuGroup>
-            <DropdownMenuRadioGroup
-              value={p.studies.fvgAllDays ? "all" : "today"}
-              onValueChange={(v) => p.onStudies({ ...p.studies, fvgAllDays: v === "all" })}
-            >
-              <DropdownMenuRadioItem value="today" disabled={!p.studies.fvg} onSelect={(e) => e.preventDefault()}>
-                <span className="pl-3">FVG: current day only</span>
-              </DropdownMenuRadioItem>
-              <DropdownMenuRadioItem value="all" disabled={!p.studies.fvg} onSelect={(e) => e.preventDefault()}>
-                <span className="pl-3">FVG: running across days</span>
-              </DropdownMenuRadioItem>
-            </DropdownMenuRadioGroup>
-          </DropdownMenuGroup>
-          <DropdownMenuSeparator />
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>Day levels</DropdownMenuLabel>
-            <DropdownMenuCheckboxItem checked={p.levels.running} onCheckedChange={(v) => p.onLevels({ ...p.levels, running: !!v })} onSelect={(e) => e.preventDefault()}>
-              Running day high / low
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem checked={p.levels.prevDay} onCheckedChange={(v) => p.onLevels({ ...p.levels, prevDay: !!v })} onSelect={(e) => e.preventDefault()}>
-              Previous day high / low / close
-            </DropdownMenuCheckboxItem>
-            <DropdownMenuCheckboxItem checked={p.levels.open} onCheckedChange={(v) => p.onLevels({ ...p.levels, open: !!v })} onSelect={(e) => e.preventDefault()}>
-              Today&apos;s open
-            </DropdownMenuCheckboxItem>
-          </DropdownMenuGroup>
-        </DropdownMenuContent>
-      </DropdownMenu>
       <Separator className="my-1 w-6" />
       <Tip label={p.locked ? "Unlock drawings" : "Lock drawings"}>
         <Toggle size="lg" className="px-0" pressed={p.locked} onPressedChange={p.onLocked} aria-label="Lock">{p.locked ? <Lock /> : <LockOpen />}</Toggle>
@@ -184,6 +132,6 @@ export function ChartToolbar(p: {
       <Tip label="Save as image" hint="PNG with your drawings">
         <Button variant="ghost" size="icon-lg" onClick={p.onScreenshot} aria-label="Screenshot"><Camera /></Button>
       </Tip>
-    </div>
+    </Rail>
   )
 }

@@ -12,7 +12,7 @@ from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, W
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 
-from . import instruments, jobs
+from . import instruments, jobs, opening_lines
 from .backtest import BacktestConfig, run_backtest
 from .broker.sim import OrderError, SimBroker, estimate
 from .config import RUNS_DIR
@@ -78,6 +78,7 @@ def data_status():
         days = c["days"]
         rows.append({"symbol": sym, "first": c["first"], "last": c["last"], "days": len(days),
                      "full_days": sum(1 for n in days.values() if n >= 370), "bars": sum(days.values()),
+                     "tradingview_days": sum(1 for v in store.read_meta(sym).get("day_source", {}).values() if v == "tradingview"),
                      "months": c["months"]})
     return {"symbols": rows, "files": folder_files()}
 
@@ -86,7 +87,8 @@ def data_status():
 def data_coverage(symbol: str, start: str = "2026-01-01", end: str | None = None):
     end = end or dt.date.today().isoformat()
     c = store.coverage(symbol)
-    return {"symbol": symbol, "days": c["days"], "gaps": store.gap_report(symbol, start, end)}
+    return {"symbol": symbol, "days": c["days"], "gaps": store.gap_report(symbol, start, end),
+            "day_source": store.read_meta(symbol).get("day_source", {})}
 
 
 class ImportIn(BaseModel):
@@ -104,13 +106,16 @@ def data_import(body: ImportIn):
 async def import_csv(symbol: str = Form(...), file: UploadFile = File(...)):
     from .data.csv_import import import_csv as imp
     instruments.get(symbol)  # upload replaces this symbol's bars
+    from .data.csv_import import import_tradingview_upload, is_tradingview
     with tempfile.NamedTemporaryFile(suffix=".csv", delete=False) as tmp:
         shutil.copyfileobj(file.file, tmp)
     try:
+        if is_tradingview(tmp.name):   # TradingView export: replaces only the days it covers
+            return {"kind": "tradingview", **import_tradingview_upload(symbol, tmp.name, file.filename or "export.csv")}
         n = imp(symbol, tmp.name, replace=True)
     except ValueError as e:
         raise HTTPException(400, str(e))
-    return {"rows": n}
+    return {"kind": "csv", "rows": n}
 
 
 @app.get("/jobs")
@@ -154,6 +159,84 @@ def bars(symbol: str, start: str | None = None, end: str | None = None, tf: str 
     return {"symbol": symbol, "tf": tf, "bars": _bars_json(df), "overlays": ov}
 
 
+@app.get("/opening-lines/{symbol}")
+def opening_lines_setup(symbol: str, start: str | None = None, end: str | None = None, replay: bool = False):
+    """Opening-lines setup (combo, starting line, doji) per day, from 1-minute bars.
+    With replay=true only bars up to the replay clock are used, so nothing leaks from the future."""
+    if replay:
+        if not hub.session:
+            return []
+        df = hub.session.history(symbol)
+    else:
+        df = store.load_bars(symbol, start, end)
+    return opening_lines.setups(df)
+
+
+@app.get("/value-area/{symbol}")
+def value_area_profiles(symbol: str, start: str | None = None, end: str | None = None, replay: bool = False,
+                        bucket: float = 5.0, pct: float = 70.0, mode: str = "prev_day"):
+    """The time-at-price profile (POC, VAH, VAL and its rows) each day trades against."""
+    from .value_area import day_profiles
+    df = (hub.session.history(symbol) if hub.session else pd.DataFrame()) if replay else store.load_bars(symbol, start, end)
+    if df.empty:
+        return []
+    out = day_profiles(df, bucket, pct, mode)
+    for p in out:
+        p["start_chart"] = _t(pd.Timestamp(p["date"]) + pd.Timedelta(minutes=555))
+        p["end_chart"] = _t(pd.Timestamp(p["date"]) + pd.Timedelta(minutes=929))
+    return out
+
+
+@app.get("/opening-lines/{symbol}/trades")
+def opening_lines_trades(symbol: str, start: str | None = None, end: str | None = None, replay: bool = False,
+                         rules: str = "{}", contract: str = "FUT", capital: float = 1e9):
+    """What the entry/exit rules did: every signal (entered or skipped, and why) and every trade,
+    filled the way Kite would fill an algo's orders. Replay mode only sees bars up to the clock."""
+    r = opening_lines.Rules.from_dict(json.loads(rules or "{}"))
+    if replay:
+        # live: what the rules did minute by minute during this replay day (never a re-run over loaded bars)
+        if not hub.session:
+            return {"signals": [], "trades": [], "rules": r.as_dict()}
+        hub.session.set_rules(json.loads(rules or "{}"), symbol)
+        out = hub.session.live_plan(symbol)
+    else:
+        df = store.load_bars(symbol, start, end)
+        out = opening_lines.simulate(df, symbol, r, capital=capital, contract=contract)
+    for x in out["signals"]:
+        x["time_chart"] = _t(pd.Timestamp(x["time"]))
+        x["resolved_chart"] = _t(pd.Timestamp(x["resolved_at"])) if x.get("resolved_at") else None
+    for x in out["trades"]:
+        x["entry_chart"] = _t(pd.Timestamp(x["entry_ts"]))
+        x["signal_chart"] = _t(pd.Timestamp(x["signal_ts"])) - 60 if x.get("signal_ts") else None
+        x["exit_chart"] = _t(pd.Timestamp(x["exit_ts"])) if x.get("exit_ts") else None
+    return {**out, "rules": r.as_dict()}
+
+
+@app.get("/contracts/{symbol}")
+def contracts(symbol: str, price: float | None = None):
+    """Contract choices for a symbol, with the margin one lot/unit needs at `price`."""
+    out = []
+    for code, about in instruments.CONTRACTS.items():
+        ins = instruments.contract(symbol, code)
+        d = ins.as_dict() | {"about": about}
+        if price:
+            d["margin_per_lot"] = round(price * ins.lot_size * ins.margin_pct / 100, 2)
+            d["rupees_per_point"] = ins.lot_size
+        out.append(d)
+    return out
+
+
+@app.get("/opening-lines-rules")
+def opening_lines_rules():
+    return opening_lines.Rules().as_dict()
+
+
+class AutoIn(BaseModel):
+    enabled: bool
+    rules: dict = {}
+    symbol: str = "NIFTY"
+
+
 # ---------------- strategies & backtests ----------------
 @app.get("/strategies")
 def strategies():
@@ -175,6 +258,7 @@ class BacktestIn(BaseModel):
     slippage_pct: float = 0.01
     flat_at_session_end: bool = True
     squareoff_time: str = "15:20"
+    contract: str = "FUT"
     name: str = ""
 
 
@@ -449,12 +533,14 @@ class EstimateIn(BaseModel):
     qty: int
     price: float
     product: str = "MIS"
+    contract: str | None = None
 
 
 @app.post("/estimate")
 def order_estimate(body: EstimateIn):
     day = hub.session.day if hub.session else dt.date.today()
-    return estimate(body.symbol, body.side, body.qty, body.price, body.product, day)
+    contract = body.contract or (hub.session.broker.contract if hub.session else "FUT")
+    return estimate(body.symbol, body.side, body.qty, body.price, body.product, day, contract)
 
 
 # ---------------- replay (manual paper trading) ----------------
@@ -464,17 +550,26 @@ class ReplayStartIn(BaseModel):
     keep_account: bool = False
     speed: float = 60
     start_time: str | None = None   # "HH:MM": bar replay starts here (earlier bars are history)
+    contract: str = "FUT"           # FUT (lots) | UNITS (single units, small accounts)
 
 
 @app.post("/replay/start")
 async def replay_start(body: ReplayStartIn):
     hub.pause()
+    old = hub.session
+    if old and len(old.broker.trades) > old.saved_n:   # never lose a day's trades: save them before moving on
+        try:
+            _save_session(old)
+        except Exception:
+            pass
     broker = None
     if body.keep_account and hub.session:
         broker = hub.session.broker
         broker.positions = {k: p for k, p in broker.positions.items() if p.qty}
     try:
-        s = ReplaySession(dt.date.fromisoformat(body.date), body.capital, broker)
+        if broker is not None and broker.contract != body.contract:
+            raise ValueError("Carry account keeps the old contract. Turn it off to switch between futures and units.")
+        s = ReplaySession(dt.date.fromisoformat(body.date), body.capital, broker, contract=body.contract)
     except ValueError as e:
         raise HTTPException(400, str(e))
     s.speed = body.speed
@@ -484,6 +579,16 @@ async def replay_start(body: ReplayStartIn):
     tick = s.tick(False)
     await hub.broadcast(tick)
     return tick
+
+
+@app.post("/replay/auto")
+async def replay_auto(body: AutoIn):
+    """Auto-trading: the strategy places and exits orders by itself as the replay plays."""
+    if not hub.session:
+        raise HTTPException(400, "start a replay first")
+    hub.session.set_auto(body.rules if body.enabled else None, body.symbol)
+    await _push()
+    return {"enabled": hub.session.auto is not None}
 
 
 @app.get("/replay/state")
@@ -579,14 +684,18 @@ async def replay_exit(body: ExitIn):
 @app.post("/replay/save")
 def replay_save():
     """Save the replay account's trades as a run, so it shows up in Results / Dashboard."""
-    from .backtest import save_run
-    from .metrics import summarize
     s = hub.session
     if not s or not s.broker.trades:
         raise HTTPException(400, "no closed trades in this replay yet")
+    return {"id": _save_session(s)}
+
+
+def _save_session(s) -> str:
+    from .backtest import save_run
+    from .metrics import summarize
     trades = pd.DataFrame([t.as_dict() for t in s.broker.trades])
-    trades["session"] = "Manual"
-    trades["session_label"] = "Manual (replay)"
+    trades["session"] = trades["strategy"].fillna("Manual") if "strategy" in trades else "Manual"
+    trades["session_label"] = trades["session"].map(lambda v: "Opening lines (auto)" if v == "opening_lines" else "Manual (replay)")
     equity = pd.DataFrame({"ts": pd.to_datetime(s.equity_ts), "equity": s.equity_val})
     cap = s.broker.opening_capital
     res = {"config": {"symbols": sorted(trades["symbol"].unique()), "strategy": "manual", "params": {},
@@ -595,7 +704,10 @@ def replay_save():
            "strategy": {"key": "manual", "name": "Manual (replay)", "params": {}},
            "summary": summarize(trades, equity, cap), "trades": trades, "equity": equity,
            "orders": s.broker.orders_view(), "source": "replay", "plots": [], "synthetic_symbols": []}
-    return {"id": save_run(res)}
+    if s.auto:
+        res["config"]["name"] = f"Replay {s.day.isoformat()} · auto (opening lines)"
+    s.saved_n = len(s.broker.trades)
+    return save_run(res)
 
 
 @app.websocket("/replay/ws")

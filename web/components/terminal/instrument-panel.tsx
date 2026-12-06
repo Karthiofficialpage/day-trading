@@ -90,12 +90,12 @@ export function InstrumentPanel({ onTrade }: { onTrade: (side: "BUY" | "SELL") =
         <Card>
           <CardHeader>
             <CardTitle>Contract</CardTitle>
-            <CardDescription>Traded as NIFTY futures at the index price</CardDescription>
+            <CardDescription>{ins?.contract === "UNITS" ? "Small size: single units at the index price, equity intraday rules, ₹1 a point per unit" : "Traded as NIFTY futures at the index price, ₹65 a point per lot"}</CardDescription>
           </CardHeader>
           <CardContent className="grid grid-cols-2 gap-4">
-            <Stat k="Lot size" v={ins?.lot_size ?? "—"} />
+            <Stat k={ins?.contract === "UNITS" ? "Min qty" : "Lot size"} v={ins?.lot_size ?? "—"} />
             <Stat k="Tick" v={ins ? `₹${ins.tick}` : "—"} />
-            <Stat k="Margin / lot" v={inr(marginPerLot, 0)} />
+            <Stat k={ins?.contract === "UNITS" ? "Margin / unit" : "Margin / lot"} v={inr(marginPerLot, 0)} />
             <Stat k="Margin %" v={ins ? `${ins.margin_pct}%` : "—"} />
           </CardContent>
         </Card>

@@ -46,6 +46,7 @@ export type Job = {
 export type Instrument = {
   symbol: string; name: string; display: string; kind: "index" | "equity"; lot_size: number
   margin_pct: number; tick: number; has_data: boolean; sources: string[]; synthetic: boolean
+  contract?: "FUT" | "UNITS"
 }
 
 export type Bar = { time: number; open: number; high: number; low: number; close: number; volume?: number }
@@ -67,7 +68,8 @@ export type Summary = {
   max_consecutive_losses?: number; avg_trade_minutes?: number; trading_days?: number
   green_days?: number; red_days?: number; best_day?: number | null; worst_day?: number | null
   sharpe?: number | null; charges_pct_of_gross?: number | null
-  skipped_signals?: { no_qty: number; margin: number }; days?: number; first_day?: string; last_day?: string
+  predictions?: Record<"all" | "entered" | "skipped", { right: number; wrong: number; open: number; pending: number; total: number; accuracy: number | null; points: number; avg_mfe: number | null; avg_mae: number | null }> | null
+  skipped_signals?: Record<string, number>; days?: number; first_day?: string; last_day?: string
 }
 
 export type RunListItem = {
@@ -131,6 +133,8 @@ export type Quote = { ltp: number; prev_close: number; change: number; change_pc
 export type Tick = {
   type: "tick"; date: string; clock: string; minute: number; finished: boolean; playing: boolean; speed: number
   bars: Record<string, Bar>; quotes: Record<string, Quote>
-  events: ({ kind: "order" | "fill" | "trade" } & Record<string, unknown>)[]
+  events: ({ kind: "order" | "fill" | "trade" | "strategy" } & Record<string, unknown>)[]
   orders: Order[]; positions: Position[]; funds: Funds; trades: TradeRow[]
+  auto?: Record<string, unknown> | null
+  contract?: Record<string, { lot_size: number; margin_pct: number; kind: "index" | "equity"; display: string; contract: "FUT" | "UNITS" }>
 }

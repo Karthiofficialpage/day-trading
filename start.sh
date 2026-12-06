@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# One-click start for macOS / Linux: installs what is missing, starts engine + web UI, opens the browser.
+# One-click start for macOS / Linux: installs what is missing, builds the web UI (only when the code
+# changed), starts engine + web UI (production build, not the dev server), opens the browser.
 set -euo pipefail
 cd "$(dirname "$0")"
 ROOT="$(pwd)"
@@ -10,24 +11,25 @@ free_port() {
   while (echo >"/dev/tcp/127.0.0.1/$p") >/dev/null 2>&1; do p=$((p + 1)); done
   echo "$p"
 }
-ENGINE_PORT="${ENGINE_PORT:-$(free_port 8765)}"
+# The engine's address is built into the web app, so keep last build's engine port when it is free.
+LAST_ENGINE=$(cat web/.next/nselab-engine-port 2>/dev/null || echo 8765)
+ENGINE_PORT="${ENGINE_PORT:-$(free_port "$LAST_ENGINE")}"
 WEB_PORT="${WEB_PORT:-$(free_port 3210)}"
 
 say() { printf '\033[1;34m[nselab]\033[0m %s\n' "$*"; }
 
 # 0) Already running? (double-clicked twice) -> just open it.
 mkdir -p .run
-LOCK=web/.next/dev/lock
-if [ -f "$LOCK" ]; then
-  WPID=$(sed -E 's/.*"pid":([0-9]+).*/\1/' "$LOCK")
-  WURL=$(sed -E 's/.*"appUrl":"([^"]+)".*/\1/' "$LOCK")
-  if [ -n "$WPID" ] && kill -0 "$WPID" 2>/dev/null; then
-    [ -f .run/ports ] && . ./.run/ports
-    if [ -n "${RUN_ENGINE_PORT:-}" ] && ! curl -s -o /dev/null "http://localhost:$RUN_ENGINE_PORT/health"; then
+if [ -f .run/web.pid ] && [ -f .run/ports ]; then
+  WPID=$(cat .run/web.pid)
+  . ./.run/ports
+  if [ -n "$WPID" ] && kill -0 "$WPID" 2>/dev/null && curl -s -o /dev/null "http://localhost:$RUN_WEB_PORT"; then
+    if ! curl -s -o /dev/null "http://localhost:$RUN_ENGINE_PORT/health"; then
       say "Restarting the engine on port $RUN_ENGINE_PORT ..."
       (cd engine && nohup uv run uvicorn nselab.api:app --host 127.0.0.1 --port "$RUN_ENGINE_PORT" --log-level warning >/dev/null 2>&1 &)
       sleep 3
     fi
+    WURL="http://localhost:$RUN_WEB_PORT"
     say "Already running. Opening $WURL"
     if command -v open >/dev/null 2>&1; then open "$WURL"; elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$WURL"; fi
     exit 0
@@ -59,14 +61,19 @@ say "Python dependencies ..."
 if [ ! -d web/node_modules ] || [ web/package.json -nt web/node_modules ]; then
   say "Web dependencies (first run takes a minute) ..."
   (cd web && npm install --no-audit --no-fund)
+  touch web/node_modules   # so the next start knows the packages are current
 fi
 
-# 4) run
+# 4) production build of the web UI (skipped when nothing changed since the last one)
+(cd web && node scripts/build-if-needed.mjs "$ENGINE_PORT") || { say "Web build failed (see above)."; read -r -p "Press Enter to close" _; exit 1; }
+
+# 5) run
 cleanup() {
   say "Stopping ..."
   kill "${ENGINE_PID:-}" "${WEB_PID:-}" 2>/dev/null || true
   pkill -f "nselab.api:app --host 127.0.0.1 --port $ENGINE_PORT" 2>/dev/null || true
-  pkill -f "next dev -p $WEB_PORT" 2>/dev/null || true
+  pkill -f "next start -p $WEB_PORT" 2>/dev/null || true
+  rm -f .run/web.pid
 }
 trap cleanup EXIT INT TERM
 
@@ -76,8 +83,9 @@ say "Starting engine on http://localhost:$ENGINE_PORT"
 ENGINE_PID=$!
 
 say "Starting web UI on http://localhost:$WEB_PORT"
-(cd web && NEXT_PUBLIC_ENGINE_URL="http://localhost:$ENGINE_PORT" npx next dev -p "$WEB_PORT") &
+(cd web && exec npx next start -p "$WEB_PORT") &
 WEB_PID=$!
+echo "$WEB_PID" > .run/web.pid
 
 for _ in $(seq 1 120); do
   if curl -s -o /dev/null "http://localhost:$WEB_PORT"; then break; fi

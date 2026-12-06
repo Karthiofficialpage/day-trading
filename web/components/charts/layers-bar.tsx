@@ -1,0 +1,316 @@
+"use client"
+
+import * as React from "react"
+import Link from "next/link"
+import {
+  Activity, AlignHorizontalJustifyStart, BookA, CheckCheck, Route, ArrowLeftRight, Ban, Baseline, BookOpen, Bot, CandlestickChart, ChartColumn,
+  ChevronsUpDown, CircleDot, Columns3, DoorOpen, Grid3x3, History, LogIn, MoveVertical, PanelTop, RectangleHorizontal,
+  Settings2, Sunrise, Tags, TrendingUp, ChartBarBig, Crosshair, type LucideIcon,
+} from "lucide-react"
+import { toast } from "sonner"
+
+import { Tip } from "@/components/charts/chart-toolbar"
+import { Rail, RailWide } from "@/components/charts/rail"
+import { PresetsButton } from "@/components/terminal/presets"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu, DropdownMenuCheckboxItem, DropdownMenuContent, DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { Field, FieldDescription, FieldGroup, FieldLabel, FieldLegend, FieldSeparator, FieldSet } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
+import { ScrollArea } from "@/components/ui/scroll-area"
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
+import { Separator } from "@/components/ui/separator"
+import { Switch } from "@/components/ui/switch"
+import { Toggle } from "@/components/ui/toggle"
+import { api } from "@/lib/api"
+import { price } from "@/lib/format"
+import { useReplay } from "@/lib/replay-store"
+import { engineRules, setToolbox, useOpeningDay, useToolbox, type ToolboxSettings } from "@/lib/toolbox"
+import { cn } from "@/lib/utils"
+
+type Opt = { label: string; on: boolean; onChange: (v: boolean) => void; disabled?: boolean }
+
+/** One layer: an icon toggle. Its tooltip says what it shows; a corner arrow opens its nested options. */
+function Layer({ icon: Icon, label, hint, on, onChange, disabled, options, tone }: {
+  icon: LucideIcon; label: string; hint: React.ReactNode; on: boolean; onChange: (v: boolean) => void
+  disabled?: boolean; options?: Opt[]; tone?: "live"
+}) {
+  return (
+    <div className="relative">
+      <Tip side="left" label={`${label} · ${on ? "on" : "off"}`} hint={hint}>
+        <Toggle size="lg" className={cn("px-0", tone === "live" && on && "bg-profit/15 text-profit data-[state=on]:bg-profit/15 data-[state=on]:text-profit")}
+          pressed={on} onPressedChange={onChange} disabled={disabled} aria-label={label}>
+          <Icon />
+        </Toggle>
+      </Tip>
+      {options && (
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild disabled={disabled}>
+            <button aria-label={`${label} options`}
+              className="text-muted-foreground hover:text-foreground absolute right-0 bottom-0 size-2.5 disabled:opacity-40"
+              style={{ clipPath: "polygon(100% 0, 100% 100%, 0 100%)", background: "currentColor" }} />
+          </DropdownMenuTrigger>
+          <DropdownMenuContent side="left" align="start" className="w-60">
+            <DropdownMenuLabel>{label}</DropdownMenuLabel>
+            <DropdownMenuSeparator />
+            {options.map((o) => (
+              <DropdownMenuCheckboxItem key={o.label} checked={o.on} disabled={o.disabled} onSelect={(e) => e.preventDefault()} onCheckedChange={(v) => o.onChange(!!v)}>
+                {o.label}
+              </DropdownMenuCheckboxItem>
+            ))}
+          </DropdownMenuContent>
+        </DropdownMenu>
+      )}
+    </div>
+  )
+}
+
+function Group({ title }: { title: string }) {
+  const wide = React.useContext(RailWide)
+  return <div className={cn("text-muted-foreground pt-1 leading-tight font-medium tracking-wider uppercase", wide ? "px-2 text-[0.65rem]" : "text-center text-[0.55rem]")}>{title}</div>
+}
+
+function Choice<T extends string>({ id, label, value, onChange, items, help }: {
+  id: string; label: string; value: T; onChange: (v: T) => void; items: [T, string][]; help?: string
+}) {
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <Select value={value} onValueChange={(v) => onChange(v as T)}>
+        <SelectTrigger id={id} className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>
+          {items.map(([v, l]) => <SelectItem key={v} value={v}>{l}</SelectItem>)}
+        </SelectContent>
+      </Select>
+      {help && <FieldDescription>{help}</FieldDescription>}
+    </Field>
+  )
+}
+
+function Num({ id, label, value, min, max, onChange, help }: { id: string; label: string; value: number; min: number; max: number; onChange: (v: number) => void; help?: string }) {
+  return (
+    <Field>
+      <FieldLabel htmlFor={id}>{label}</FieldLabel>
+      <Input id={id} type="number" className="num" value={value} min={min} max={max}
+        onChange={(e) => { const v = Number(e.target.value); if (Number.isFinite(v) && v >= min && v <= max) onChange(v) }} />
+      {help && <FieldDescription>{help}</FieldDescription>}
+    </Field>
+  )
+}
+
+/** Levels, entry, exit and execution settings in one panel. */
+function RuleSettings({ disabled }: { disabled: boolean }) {
+  const box = useToolbox()
+  const o = box.opening, t = box.trade
+  const op = (k: keyof ToolboxSettings["opening"]) => (v: number | boolean) => setToolbox("opening", { [k]: v })
+  const tr = <K extends keyof ToolboxSettings["trade"]>(k: K) => (v: ToolboxSettings["trade"][K]) => setToolbox("trade", { [k]: v } as Partial<ToolboxSettings["trade"]>)
+  return (
+    <Popover>
+      <Tip side="left" label="Rule settings" hint="Levels, entry, exit and how orders are filled.">
+        <PopoverTrigger asChild>
+          <Button variant="ghost" size="icon-lg" aria-label="Rule settings" disabled={disabled}><Settings2 /></Button>
+        </PopoverTrigger>
+      </Tip>
+      <PopoverContent side="left" align="end" className="w-80 p-0">
+        <ScrollArea className="h-[min(70vh,640px)]">
+          <div className="p-4">
+            <FieldGroup>
+              <FieldSet>
+                <FieldLegend>Levels</FieldLegend>
+                <div className="grid grid-cols-2 gap-3">
+                  <Num id="rs-step" label="Points apart" value={o.step} min={5} max={500} onChange={op("step")} />
+                  <Num id="rs-band" label="Noise band ±" value={o.bandPts} min={0} max={200} onChange={op("bandPts")} />
+                </div>
+              </FieldSet>
+              <FieldSeparator />
+              <FieldSet>
+                <FieldLegend>Entry · E1</FieldLegend>
+                <Choice id="rs-cross" label="The candle must cross the level" value={t.cross} onChange={tr("cross")} items={[
+                  ["open", "Open on the other side (body crosses)"], ["prev_close", "Previous close on the other side"], ["wick", "Wick on the other side"]]} />
+                <div className="grid grid-cols-2 gap-3">
+                  <Choice id="rs-tf" label="Candle" value={String(t.timeframe)} onChange={(v) => tr("timeframe")(Number(v))} items={[["1", "1 min"], ["3", "3 min"], ["5", "5 min"], ["15", "15 min"]]} />
+                  <Choice id="rs-dir" label="Direction" value={t.direction} onChange={tr("direction")} items={[["both", "Up and down"], ["long", "Up only"], ["short", "Down only"]]} />
+                </div>
+              </FieldSet>
+              <FieldSeparator />
+              <FieldSet>
+                <FieldLegend>Entry · Value area (V1–V4)</FieldLegend>
+                <FieldDescription>Read on its own candle. Stops sit past the rejection wick; the E1 exit settings below don&apos;t apply.</FieldDescription>
+                <div className="grid grid-cols-2 gap-3">
+                  <Choice id="rs-vamode" label="Profile" value={t.vaMode} onChange={tr("vaMode")} items={[["prev_day", "Yesterday's"], ["developing", "Today's, from 10:15"]]} />
+                  <Choice id="rs-vatf" label="Candle" value={String(t.vaTimeframe)} onChange={(v) => tr("vaTimeframe")(Number(v))} items={[["1", "1 min"], ["3", "3 min"], ["5", "5 min"], ["15", "15 min"]]} />
+                </div>
+                <Choice id="rs-vatgt" label="Target" value={t.vaTarget} onChange={tr("vaTarget")}
+                  help="Acceptance trades (V3) always target the next level; a failed breakout (V4) targets the other side of value."
+                  items={[["poc", "Point of control"], ["level", `Next ${o.step}-point level`]]} />
+                <div className="grid grid-cols-2 gap-3">
+                  <Num id="rs-vahold" label="Closes outside = accepted" value={t.vaHold} min={1} max={10} onChange={tr("vaHold")} />
+                  <Num id="rs-vabuf" label="Stop past the wick" value={t.vaStopBuffer} min={0} max={50} onChange={tr("vaStopBuffer")} />
+                  <Num id="rs-vapct" label="Value area %" value={t.vaPct} min={50} max={95} onChange={tr("vaPct")} />
+                  <Num id="rs-vabkt" label="Row size (pts)" value={t.vaBucket} min={1} max={50} onChange={tr("vaBucket")} />
+                </div>
+              </FieldSet>
+              <FieldSeparator />
+              <FieldSet>
+                <FieldLegend>Exit</FieldLegend>
+                <div className="grid grid-cols-2 gap-3">
+                  <Choice id="rs-tgt" label="Target" value={t.target} onChange={tr("target")} items={[["next_level", "Next level"], ["none", "None"]]} />
+                  <Choice id="rs-tfill" label="Target counts when" value={t.targetFill} onChange={tr("targetFill")} items={[["touch", "A wick touches it"], ["close", "A candle closes at it"]]} />
+                </div>
+                <Choice id="rs-stop" label="Stop loss" value={t.stop} onChange={tr("stop")} items={[
+                  ["opposite_level", "Opposite level (−1 level)"], ["level_band", "Crossed level's band"], ["points", "Points from entry, with a wait"]]} />
+                {t.stop === "points" && (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      <Num id="rs-spts" label="Stop points" value={t.stopPts} min={1} max={200} onChange={tr("stopPts")} />
+                      <Num id="rs-wait" label="Wait candles" value={t.waitCandles} min={0} max={30} onChange={tr("waitCandles")} />
+                    </div>
+                    <Choice id="rs-check" label={`At candle ${t.waitCandles}'s close, exit if it is`} value={t.check} onChange={tr("check")}
+                      help={`During the wait the ${t.stopPts}-point stop is not used. After the check it rests as a stop order.`}
+                      items={[["past_stop", `Past the ${t.stopPts}-point stop`], ["not_in_profit", "Not in profit"]]} />
+                    <Choice id="rs-hard" label="Safety stop while waiting" value={t.hardStop} onChange={tr("hardStop")}
+                      items={[["opposite_level", "Opposite level"], ["none", "None"]]} />
+                  </>
+                )}
+                <Choice id="rs-so" label="Stop order" value={t.stopOrder} onChange={tr("stopOrder")} items={[["SL-M", "SL-M (market once triggered)"], ["SL", "SL (limit 5 pts past trigger)"]]} />
+              </FieldSet>
+              <FieldSeparator />
+              <FieldSet>
+                <FieldLegend>Execution</FieldLegend>
+                <Choice id="rs-fill" label="Entry fill" value={t.fill} onChange={tr("fill")}
+                  help="Kite: the close is known only after the candle ends, so a market order fills at the next candle's open."
+                  items={[["next_open", "Next candle's open (as on Kite)"], ["signal_close", "Signal candle's close (ideal)"]]} />
+                <Choice id="rs-size" label="Size per trade" value={t.size} onChange={tr("size")}
+                  help="Futures trade in lots of 65; small size trades single units. Set the contract and capital when you start a replay."
+                  items={[["fixed", "Fixed lots / units"], ["max", "As many as the free margin allows"]]} />
+                <div className="grid grid-cols-2 gap-3">
+                  <Num id="rs-lots" label={t.size === "max" ? "Lots / units (unused)" : "Lots / units"} value={t.lots} min={1} max={10000} onChange={tr("lots")} />
+                  <Num id="rs-max" label="Max trades / day" value={t.maxTrades} min={1} max={50} onChange={tr("maxTrades")} />
+                </div>
+                <Choice id="rs-opp" label="Opposite signal while in a trade" value={t.onOpposite} onChange={tr("onOpposite")}
+                  items={[["ignore", "Ignore it"], ["exit", "Exit the trade"], ["reverse", "Exit and reverse"]]} />
+                <Choice id="rs-until" label="No new entries after" value={t.entryUntil} onChange={tr("entryUntil")}
+                  items={[["14:30", "14:30"], ["15:00", "15:00"], ["15:15", "15:15"]]} />
+                <Field orientation="horizontal">
+                  <FieldLabel htmlFor="rs-room" className="font-normal">Skip when the close is already past the target</FieldLabel>
+                  <Switch id="rs-room" checked={t.noRoom} onCheckedChange={tr("noRoom")} />
+                </Field>
+              </FieldSet>
+            </FieldGroup>
+          </div>
+        </ScrollArea>
+      </PopoverContent>
+    </Popover>
+  )
+}
+
+/** Right-hand strip: every layer the chart can draw and every rule of our strategy, one toggle each. */
+export function LayersBar() {
+  const box = useToolbox()
+  const c = box.chart, o = box.opening, t = box.trade
+  const replay = useReplay()
+  const { setups } = useOpeningDay()
+  const today = setups.at(-1)
+  const chart = (k: keyof ToolboxSettings["chart"]) => (v: boolean) => setToolbox("chart", { [k]: v })
+  const rule = (k: keyof ToolboxSettings["opening"]) => (v: boolean) => setToolbox("opening", { [k]: v })
+  const trade = (k: keyof ToolboxSettings["trade"]) => (v: boolean) => setToolbox("trade", { [k]: v })
+  const off = !o.enabled
+  const auto = !!replay?.auto
+  const rulesJson = JSON.stringify(engineRules(box))
+
+  const setAuto = React.useCallback(async (on: boolean) => {
+    try {
+      await api("/replay/auto", { method: "POST", json: { enabled: on, rules: JSON.parse(rulesJson) } })
+      toast[on ? "success" : "info"](on ? "Auto-trading on: entries with target and stop orders" : "Auto-trading off. Open orders stay as they are.")
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }, [rulesJson])
+  // keep the engine's rules in step with the settings while auto-trading is on
+  const autoRef = React.useRef(auto)
+  React.useEffect(() => {
+    autoRef.current = auto
+  }, [auto])
+  React.useEffect(() => {
+    if (autoRef.current) api("/replay/auto", { method: "POST", json: { enabled: true, rules: JSON.parse(rulesJson) } }).catch(() => {})
+  }, [rulesJson])
+
+  return (
+    <Rail side="right" storageKey="layers">
+      <Group title="Chart" />
+      <Layer icon={Columns3} label="Session shading" hint="Shades the strategy session windows (09:15–11:15, 12:15–14:15)." on={c.sessions} onChange={chart("sessions")} />
+      <Layer icon={ChevronsUpDown} label="Running day high / low" hint="Day H and Day L lines that follow the day's high and low." on={c.running} onChange={chart("running")} />
+      <Layer icon={History} label="Previous day" hint="PDH, PDL and PDC: yesterday's high, low and close." on={c.prevDay} onChange={chart("prevDay")} />
+      <Layer icon={DoorOpen} label="Today's open" hint="A dotted line at the day's opening price." on={c.open} onChange={chart("open")} />
+      <Layer icon={ArrowLeftRight} label="Orders & positions" hint="Your fills, open position line and pending order lines (target, stop)." on={c.trades} onChange={chart("trades")} />
+      <Layer icon={Tags} label="OHLC legend" hint="Open, high, low, close at the top left." on={c.legend} onChange={chart("legend")} />
+      <Layer icon={PanelTop} label="Candle details card" hint="Full candle details when you hover a candle." on={c.candleCard} onChange={chart("candleCard")} />
+
+      <Separator className="my-1 w-6" />
+      <Group title="Study" />
+      <Layer icon={ChartColumn} label="Volume" hint="Volume bars. Index data has no volume." on={c.volume} onChange={chart("volume")} />
+      <Layer icon={Activity} label="Delta" hint="Each bar's delta and the day's running total (price change when there is no volume)." on={c.delta} onChange={chart("delta")} />
+      <Layer icon={AlignHorizontalJustifyStart} label="TPO profile" hint="30-minute letters, POC, value area and initial balance." on={c.tpo} onChange={chart("tpo")} />
+      <Layer icon={RectangleHorizontal} label="Fair value gaps" hint="Three-candle imbalances, shaded until filled. More in the corner arrow." on={c.fvg} onChange={chart("fvg")}
+        options={[
+          { label: "Hide filled gaps", on: c.fvgHideFilled, onChange: chart("fvgHideFilled"), disabled: !c.fvg },
+          { label: "Across days (off: current day)", on: c.fvgAllDays, onChange: chart("fvgAllDays"), disabled: !c.fvg },
+        ]} />
+
+      <Separator className="my-1 w-6" />
+      <Group title="Setup" />
+      <PresetsButton />
+      <Layer icon={Sunrise} label="Opening lines" on={o.enabled} onChange={rule("enabled")}
+        hint={<>Our strategy on the chart.{today && <span className="mt-1 block">{today.date}: {today.start != null ? `start ${price(today.start)} (1st candle ${today.source})` : "doji opening, no trades"}</span>}</>}
+        options={[{ label: "Every loaded day (off: latest day)", on: o.allDays, onChange: rule("allDays"), disabled: off }]} />
+      <Layer icon={CandlestickChart} label="Opening combo" hint="Labels the 09:15 and 09:16 candles 1 and 2." on={o.combo} onChange={rule("combo")} disabled={off} />
+      <Layer icon={Baseline} label="Starting line" hint="1st candle's low if the 2nd is green, its high if the 2nd is red." on={o.startLine} onChange={rule("startLine")} disabled={off} />
+      <Layer icon={Ban} label="Doji opening" hint="Marks doji-opening days: no line, no trades." on={o.doji} onChange={rule("doji")} disabled={off} />
+
+      <Separator className="my-1 w-6" />
+      <Group title="Levels" />
+      <Layer icon={Grid3x3} label={`Level grid · ${o.step} pts`} hint="A level every step above and below the starting line. Labels in the corner arrow." on={o.levels} onChange={rule("levels")} disabled={off}
+        options={[
+          { label: "Level labels (+50, −100…)", on: o.labels, onChange: rule("labels"), disabled: off },
+          { label: `Band labels (±${o.bandPts})`, on: o.bandLabels, onChange: rule("bandLabels"), disabled: off || !o.band },
+        ]} />
+      <Layer icon={MoveVertical} label={`Noise band · ±${o.bandPts}`} hint="Closes inside the band are noise." on={o.band} onChange={rule("band")} disabled={off} />
+      <Layer icon={TrendingUp} label="Real moves" hint="▲/▼ on each close that ends beyond a band." on={o.moves} onChange={rule("moves")} disabled={off} />
+
+      <Separator className="my-1 w-6" />
+      <Group title="Trade" />
+      <Layer icon={LogIn} label="E1 entries" hint="15-point close past a level: green closes 15+ above a crossed level (up), red 15+ below (down)." on={t.e1} onChange={trade("e1")} disabled={off}
+        options={[{ label: "Show skipped signals and why", on: t.skipped, onChange: trade("skipped"), disabled: off }]} />
+      <Layer icon={CheckCheck} label="Prediction results" hint="✓ target reached first, ✗ stop first, ○ neither by 15:20, … still running. A dotted line joins each signal to where it was settled. Full list in the Signals tab." on={t.outcomes} onChange={trade("outcomes")} disabled={off} />
+      <Layer icon={Route} label="Trade path" hint="Each trade numbered (#1, #2 … per day): the dashed line is the plan (entry to target), the solid line is what the market actually did until the exit, green or red by result." on={t.paths} onChange={trade("paths")} disabled={off} />
+      <Layer icon={CircleDot} label="Target & stop zones" hint="Green to the target (next level), red to the stop (opposite level), with points per trade." on={t.zones} onChange={trade("zones")} disabled={off} />
+
+      <Separator className="my-1 w-6" />
+      <Group title="Value" />
+      <Layer icon={ChartBarBig} label="Value area" hint="Time-at-price profile (index data has no volume): POC is the longest row, VAH/VAL bound 70% of it. Yesterday's profile is drawn over today. Profile rows in the corner arrow." on={t.vaLines} onChange={trade("vaLines")} disabled={off}
+        options={[{ label: "Profile rows, sideways", on: t.vaBars, onChange: trade("vaBars"), disabled: off }]} />
+      <Layer icon={Crosshair} label="Value-area entries" hint="V1/V2 rejection wick back inside value, V3 acceptance (two closes outside, the edge flips), V4 failed breakout. Stop past the wick. Pick rules in the corner arrow." on={t.va} onChange={trade("va")} disabled={off}
+        options={[
+          { label: "V1/V2 rejection at VAL/VAH", on: t.vaReject, onChange: trade("vaReject"), disabled: off || !t.va },
+          { label: "V3 acceptance, flipped edge", on: t.vaAccept, onChange: trade("vaAccept"), disabled: off || !t.va },
+          { label: "V4 failed breakout", on: t.vaFailed, onChange: trade("vaFailed"), disabled: off || !t.va },
+        ]} />
+      <RuleSettings disabled={off} />
+      <Layer icon={Bot} tone="live" label="Auto-trade" disabled={!replay || off || !(t.e1 || t.va)}
+        hint={replay ? "Places E1 and value-area entries as market orders, then a LIMIT target and an SL-M stop (one cancels the other), like a Kite Connect algo." : "Start a replay to auto-trade."}
+        on={auto} onChange={setAuto} />
+      <Tip side="left" label="Glossary" hint="What every short form means: Day L, PDH, POC, VAH, SL-M, OCO…">
+        <Button variant="ghost" size="icon-lg" asChild aria-label="Glossary">
+          <Link href="/glossary"><BookA /></Link>
+        </Button>
+      </Tip>
+      <Tip side="left" label="Strategy guide" hint="Every rule, the order they apply in, and how fills are calculated.">
+        <Button variant="ghost" size="icon-lg" asChild aria-label="Strategy guide">
+          <Link href="/strategy"><BookOpen /></Link>
+        </Button>
+      </Tip>
+    </Rail>
+  )
+}

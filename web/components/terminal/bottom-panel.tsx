@@ -11,6 +11,7 @@ import { ScrollArea } from "@/components/ui/scroll-area"
 import { Table, TableBody, TableCell, TableFooter, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { DayCompare, type DaySummary } from "@/components/perf/day-compare"
+import { SignalsTab } from "@/components/terminal/signals-tab"
 import { api, type Order, type Position } from "@/lib/api"
 import { inr, pnlClass, price, signedInr } from "@/lib/format"
 import { useReplay } from "@/lib/replay-store"
@@ -76,6 +77,7 @@ export function BottomPanel({
           <TabsTrigger value="orders">Orders {open.length > 0 && <Badge variant="secondary" className="num h-5 min-w-5 rounded-full px-1">{open.length}</Badge>}</TabsTrigger>
           <TabsTrigger value="positions">Positions {positions.some((p) => p.qty) && <Badge variant="secondary" className="num h-5 min-w-5 rounded-full px-1">{positions.filter((p) => p.qty).length}</Badge>}</TabsTrigger>
           <TabsTrigger value="trades">Trades</TabsTrigger>
+          <TabsTrigger value="signals">Signals</TabsTrigger>
           <TabsTrigger value="funds">Funds</TabsTrigger>
           <TabsTrigger value="days">Compare days</TabsTrigger>
         </TabsList>
@@ -192,6 +194,10 @@ export function BottomPanel({
               {!t?.trades?.length && <TableRow><TableCell colSpan={9} className="text-muted-foreground h-20 text-center">Closed round trips appear here.</TableCell></TableRow>}
             </TableBody>
           </Table>
+        </TabsContent>
+
+        <TabsContent value="signals" className="m-0">
+          <SignalsTab />
         </TabsContent>
 
         <TabsContent value="days" className="m-0 p-4">

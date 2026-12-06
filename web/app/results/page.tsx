@@ -1,5 +1,6 @@
 "use client"
 
+import { PredictionCard } from "@/components/perf/prediction-card"
 import * as React from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
@@ -66,6 +67,7 @@ function Results() {
         <>
           <RunHeader run={run} />
           <RunKpis run={run} />
+          <PredictionCard summary={run.summary} />
           <Tabs defaultValue="calendar">
             <TabsList>
               <TabsTrigger value="calendar">Day · Week · Month · Year</TabsTrigger>

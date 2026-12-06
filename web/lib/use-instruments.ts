@@ -1,6 +1,7 @@
 "use client"
 import * as React from "react"
 import { api, type Instrument } from "./api"
+import { useReplay } from "./replay-store"
 
 let cache: Instrument[] | null = null
 let inflight: Promise<Instrument[]> | null = null
@@ -15,7 +16,12 @@ export function useInstruments() {
       setList(l)
     }).catch(() => { inflight = null })
   }, [])
-  const bySymbol = React.useMemo(() => Object.fromEntries(list.map((i) => [i.symbol, i])), [list])
+  // during a replay, the contract the session trades (futures lots or small units) wins
+  const contract = useReplay()?.contract
+  const bySymbol = React.useMemo(
+    () => Object.fromEntries(list.map((i) => [i.symbol, contract?.[i.symbol] ? { ...i, ...contract[i.symbol] } : i])) as Record<string, Instrument>,
+    [list, contract],
+  )
   return { list, bySymbol }
 }
 

@@ -9,12 +9,12 @@ A local tool for testing intraday strategies on **NIFTY 50**. You can backtest s
 | **macOS** | Double-click `start.command` (or run `./start.sh`) |
 | **Windows** | Double-click `start.bat` (close it with `stop.bat`) |
 
-The first run installs `uv` (the Python manager) and the npm packages. After that it starts:
+The first run installs `uv` (the Python manager) and the npm packages, then builds the web UI for production (about a minute). Later starts rebuild only when the web code changed, so they are quick. After that it starts:
 
 - the engine on http://localhost:8765
-- the web UI on http://localhost:3210
+- the web UI on http://localhost:3210 (the production build, `next start`)
 
-It then opens your browser. You need Node.js LTS: the script installs it with Homebrew on a Mac or winget on Windows if it's missing. To use different ports, set `ENGINE_PORT` and `WEB_PORT`.
+It then opens your browser. You need Node.js LTS: the script installs it with Homebrew on a Mac or winget on Windows if it's missing. To use different ports, set `ENGINE_PORT` and `WEB_PORT`. For working on the UI with hot reload, run `npm run dev` in `web/` instead.
 
 ## Pages
 

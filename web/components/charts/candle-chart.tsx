@@ -18,6 +18,7 @@ import {
   type SeriesMarker,
   type Time,
   type UTCTimestamp,
+  TickMarkType,
 } from "lightweight-charts"
 import { useTheme } from "next-themes"
 
@@ -28,6 +29,8 @@ import { COLORS, Mapper, ONE_CLICK, RISK_TOOLS, renderDrawing, riskLevels, riskS
 import { detectFvgs, renderFvgs, type Fvg } from "@/components/charts/fvg"
 import { buildProfiles, renderProfiles, type TpoProfile } from "@/components/charts/tpo"
 import { HoverCard, type HoverInfo } from "@/components/charts/hover-card"
+import type { LayerCtx } from "@/components/charts/opening-lines"
+import { useToolbox } from "@/lib/toolbox"
 import { Input } from "@/components/ui/input"
 import type { Bar, LinePoint, Marker } from "@/lib/api"
 import { price as fmtPrice } from "@/lib/format"
@@ -87,9 +90,38 @@ function dayStats(bars: Bar[]) {
 }
 
 /** Previous complete day's high / low / close, and today's open, relative to the last bar. */
-function dayLevels(bars: Bar[]) {
+const MON = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+/** Time axis labels (chart time is IST wall clock as UTC): HH:MM inside a day, "2 Dec" at a day's start. */
+function axisLabel(time: Time, type: TickMarkType) {
+  const d = new Date(Number(time) * 1000)
+  if (type === TickMarkType.Time || type === TickMarkType.TimeWithSeconds)
+    return `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`
+  if (type === TickMarkType.DayOfMonth) return `${d.getUTCDate()} ${MON[d.getUTCMonth()]}`
+  if (type === TickMarkType.Month) return MON[d.getUTCMonth()]
+  return String(d.getUTCFullYear())
+}
+
+const OPEN_SEC = 555 * 60 // 09:15
+const CLOSE_SEC = 930 * 60 // 15:30
+
+/** Empty slots from the focus day's next candle to 15:30, so the axis always shows the full day. */
+function futureSlots(bars: Bar[], focus?: { day: number; step: number }) {
+  if (!focus) return []
+  const start = focus.day * DAY + OPEN_SEC, end = focus.day * DAY + CLOSE_SEC
+  const last = bars.at(-1)?.time ?? 0
+  const out: number[] = []
+  for (let t = start; t < end; t += focus.step) if (t > last) out.push(t)
+  return out
+}
+
+/** Bar spacing that leaves room for a time label every 5 minutes (1-minute candles), or every candle. */
+export function spacingFor(step: number) {
+  return step <= 60 ? 14 : step < 3600 ? 46 : 60
+}
+
+function dayLevels(bars: Bar[], focusDay?: number) {
   if (!bars.length) return null
-  const lastDay = Math.floor(bars[bars.length - 1].time / DAY)
+  const lastDay = focusDay ?? Math.floor(bars[bars.length - 1].time / DAY)
   const today = bars.filter((b) => Math.floor(b.time / DAY) === lastDay)
   const before = bars.filter((b) => Math.floor(b.time / DAY) < lastDay)
   const prevDay = before.length ? Math.floor(before[before.length - 1].time / DAY) : null
@@ -158,6 +190,12 @@ export function CandleChart({
   storageKey = "NIFTY",
   lotSize = 65,
   onCut,
+  cutting,
+  onCutting,
+  layers,
+  candleCard = true,
+  onLayerClick,
+  focus,
 }: {
   bars: Bar[]
   overlays?: Overlay[]
@@ -172,7 +210,36 @@ export function CandleChart({
   lotSize?: number
   /** Bar replay: called with the chart time the user cut at. */
   onCut?: (time: number) => void
+  /** Controlled bar-replay pick mode (when given, the toggle lives outside the chart, e.g. a replay bar). */
+  cutting?: boolean
+  onCutting?: (v: boolean) => void
+  /** Extra SVG drawn over the candles (e.g. strategy toolbox layers). */
+  layers?: (ctx: LayerCtx) => string
+  /** Show the floating candle details card on hover. */
+  candleCard?: boolean
+  /** Click on a layer element tagged data-layer="..." (e.g. a trade's #n tag). */
+  onLayerClick?: (key: string) => void
+  /** Replay: the day being traded (chart epoch day) and the candle size in seconds. The axis runs to
+   *  15:30 of that day even before the candles get there, each new day opens at 09:15 pinned to the
+   *  left, and every overlay belongs to that day. */
+  focus?: { day: number; step: number }
 }) {
+  const focusRef = React.useRef(focus)
+  React.useLayoutEffect(() => {
+    focusRef.current = focus
+  }, [focus])
+  const pad = React.useRef<number[]>([]) // empty future slots of the focus day (whitespace)
+  const pinned = React.useRef("")
+  const waitKey = React.useRef("")
+  const staleBars = React.useRef<Bar[] | null>(null)
+  const layerClick = React.useRef(onLayerClick)
+  React.useLayoutEffect(() => {
+    layerClick.current = onLayerClick
+  }, [onLayerClick])
+  const layersRef = React.useRef(layers)
+  React.useLayoutEffect(() => {
+    layersRef.current = layers
+  }, [layers])
   const wrap = React.useRef<HTMLDivElement>(null)
   const el = React.useRef<HTMLDivElement>(null)
   const svgRef = React.useRef<SVGSVGElement>(null)
@@ -193,23 +260,24 @@ export function CandleChart({
 
   const [legend, setLegend] = React.useState<Bar | null>(null)
   const [hover, setHover] = React.useState<HoverInfo | null>(null)
-  const [levels, setLevels] = React.useState<Levels>({ running: true, prevDay: true, open: true })
-  const [studies, setStudiesState] = React.useState<Studies>({ volume: showVolume, delta: false, tpo: false, fvg: false, fvgHideFilled: false, fvgAllDays: false })
-  React.useEffect(() => {
-    try {
-      const s = localStorage.getItem("nselab.studies")
-      if (s) setStudiesState((cur) => ({ ...cur, ...JSON.parse(s) }))
-    } catch {}
-  }, [])
-  const setStudies = (v: Studies) => {
-    setStudiesState(v)
-    localStorage.setItem("nselab.studies", JSON.stringify(v))
-  }
+  // what is shown comes from the shared toolbox settings (toggled from the chart's layers bar)
+  const view = useToolbox().chart
+  const levels: Levels = React.useMemo(() => ({ running: view.running, prevDay: view.prevDay, open: view.open }), [view.running, view.prevDay, view.open])
+  const studies: Studies = React.useMemo(
+    () => ({ volume: showVolume && view.volume, delta: view.delta, tpo: view.tpo, fvg: view.fvg, fvgHideFilled: view.fvgHideFilled, fvgAllDays: view.fvgAllDays }),
+    [showVolume, view.volume, view.delta, view.tpo, view.fvg, view.fvgHideFilled, view.fvgAllDays],
+  )
   const deltaHist = React.useRef<ISeriesApi<"Histogram"> | null>(null)
   const deltaCum = React.useRef<ISeriesApi<"Line"> | null>(null)
   const profiles = React.useRef<TpoProfile[]>([])
   const fvgs = React.useRef<Fvg[]>([])
-  const [cut, setCut] = React.useState(false)
+  const [cutInner, setCutInner] = React.useState(false)
+  const cut = cutting ?? cutInner
+  const cuttingCb = React.useRef(onCutting)
+  React.useLayoutEffect(() => {
+    cuttingCb.current = onCutting
+  }, [onCutting])
+  const setCut = React.useCallback((v: boolean) => (cuttingCb.current ? cuttingCb.current(v) : setCutInner(v)), [])
   const cutX = React.useRef<number | null>(null)
   const riskState = React.useRef<Map<string, string>>(new Map())
   /** Track each target/stop drawing; toast when one moves to "target" or "stop" (not on first sight). */
@@ -231,6 +299,11 @@ export function CandleChart({
 
   // drawing state (refs drive the render loop; state drives the toolbar)
   const [tool, setTool] = React.useState<ToolType>("cursor")
+  // picking a bar to replay from: leave any drawing tool
+  React.useEffect(() => {
+    cutX.current = null
+    if (cut) setTool("cursor")
+  }, [cut])
   const [magnet, setMagnet] = React.useState(true)
   const [locked, setLocked] = React.useState(false)
   const [hidden, setHidden] = React.useState(false)
@@ -248,7 +321,7 @@ export function CandleChart({
   }, [tool, magnet, locked, hidden, color, selected, studies, cut])
   const [inset, setInset] = React.useState({ right: 60, bottom: 28 })
 
-  const sess = React.useMemo(() => sessionRanges(sessions), [sessions])
+  const sess = React.useMemo(() => (view.sessions ? sessionRanges(sessions) : []), [sessions, view.sessions])
   const key = `nselab.drawings.${storageKey}`
 
   const save = React.useCallback(() => {
@@ -272,7 +345,12 @@ export function CandleChart({
     const c = createChart(el.current, {
       autoSize: true,
       crosshair: { mode: CrosshairMode.Normal },
-      timeScale: { timeVisible: true, secondsVisible: false, rightOffset: 8, borderVisible: false },
+      timeScale: {
+        timeVisible: true, secondsVisible: false, rightOffset: 8, borderVisible: false,
+        // labels are "HH:MM" (5 characters): lets the axis fit a label every 5 minutes, and every minute when zoomed in
+        tickMarkMaxCharacterLength: 5,
+        tickMarkFormatter: axisLabel,
+      },
       rightPriceScale: { borderVisible: false },
       localization: { priceFormatter: (p: number) => fmtPrice(p) },
     })
@@ -302,7 +380,30 @@ export function CandleChart({
       if (st.current.tool === "cursor") setSelected(null)
     })
     chart.current = c
+    // keep the left edge where it is when the chart is resized (side panel or toolbars opened/closed),
+    // so a day pinned at 09:15 stays pinned instead of sliding with the right edge
+    let leftEdge: number | null = null
+    let resizing = false
+    c.timeScale().subscribeVisibleLogicalRangeChange((r) => {
+      if (r && !resizing) leftEdge = r.from
+    })
+    let lastW = el.current.clientWidth
+    const ro = new ResizeObserver(() => {
+      const w = el.current?.clientWidth ?? lastW
+      if (w === lastW || leftEdge == null) return (lastW = w)
+      lastW = w
+      const from = leftEdge
+      resizing = true
+      requestAnimationFrame(() => {
+        const ts = c.timeScale()
+        const n = ts.width() / ts.options().barSpacing
+        ts.setVisibleLogicalRange({ from, to: from + n })
+        resizing = false
+      })
+    })
+    ro.observe(el.current)
     return () => {
+      ro.disconnect()
       c.remove()
       chart.current = null
       lines.current.clear()
@@ -350,7 +451,7 @@ export function CandleChart({
     if (!s) return
     levelLines.current.forEach((p) => s.removePriceLine(p))
     levelLines.current = []
-    const lv = dayLevels(bs)
+    const lv = dayLevels(bs, focus?.day)
     if (!lv) return
     const muted = cssColor("--muted-foreground")
     const add = (price: number | undefined, title: string, col = muted, style = LineStyle.Dashed) => {
@@ -363,14 +464,18 @@ export function CandleChart({
       add(lv.pdc, "PDC")
     }
     if (levels.open) add(lv.open, "Open", muted, LineStyle.Dotted)
-  }, [levels])
+  }, [levels, focus?.day])
 
   // ---------- bars ----------
   React.useEffect(() => {
     if (!candles.current) return
     live.current = bars.slice()
     stats.current = dayStats(live.current)
-    candles.current.setData(bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })))
+    pad.current = futureSlots(bars, focus)
+    candles.current.setData([
+      ...bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })),
+      ...pad.current.map((t) => ({ time: t as UTCTimestamp })),
+    ])
     shade.current?.setData(sess.length ? shadeData(bars) : [])
     const up = cssColor("--profit", 0.35), dn = cssColor("--loss", 0.35)
     volume.current?.setData(
@@ -381,7 +486,28 @@ export function CandleChart({
     checkRisk.current(live.current)
     applyLevels()
     setLegend(bars.at(-1) ?? null)
-  }, [bars, sess, shadeData, studies.volume, studies.tpo, studies.fvg, applyLevels])
+    // a new day (or candle size): open at its first candle, pinned to the left
+    const key = focus ? `${focus.day}:${focus.step}` : ""
+    const c = chart.current
+    // only on candles loaded after the switch: right after a date or timeframe change the old candles are still
+    // here for a moment (they can even hold the new day as history), and pinning on them would stick
+    if (key !== waitKey.current) {
+      waitKey.current = key
+      staleBars.current = bars
+    }
+    const fresh = bars !== staleBars.current
+    if (focus && c && bars.length && fresh && key !== pinned.current) {
+      pinned.current = key
+      const start = focus.day * DAY + OPEN_SEC
+      const all = [...bars.map((b) => b.time), ...pad.current]
+      const idx = all.findIndex((t) => t >= start)
+      if (idx >= 0) {
+        const width = el.current?.clientWidth ?? 1000
+        const n = Math.max(30, Math.floor(width / spacingFor(focus.step)))
+        c.timeScale().setVisibleLogicalRange({ from: idx - 1, to: idx - 1 + n })
+      }
+    }
+  }, [bars, sess, shadeData, studies.volume, studies.tpo, studies.fvg, applyLevels, focus])
 
   // ---------- delta pane ----------
   React.useEffect(() => {
@@ -469,7 +595,10 @@ export function CandleChart({
         const bs = live.current
         if (bs.length && bs[bs.length - 1].time === bar.time) bs[bs.length - 1] = bar
         else bs.push(bar)
-        candles.current?.update({ ...bar, time: bar.time as UTCTimestamp })
+        // the day's empty future slots are already on the axis: fill the slot in place
+        const slotted = pad.current.length > 0 && bar.time < pad.current[pad.current.length - 1]
+        if (pad.current.length && pad.current[0] <= bar.time) pad.current = pad.current.filter((t) => t > bar.time)
+        candles.current?.update({ ...bar, time: bar.time as UTCTimestamp }, slotted)
         if (sess.length) shade.current?.update(shadeData([bar])[0])
         const s = dayStats(bs.slice(-400))
         const cur = s.get(bar.time)
@@ -519,7 +648,7 @@ export function CandleChart({
       const w = box.clientWidth - right
       const h = paneH
       setInset((cur) => (cur.right === right && cur.bottom === bottom ? cur : { right, bottom }))
-      const m = new Mapper(c, s, live.current.map((b) => b.time))
+      const m = new Mapper(c, s, [...live.current.map((b) => b.time), ...pad.current])
       const list = st.current.hidden ? [] : [...drawings.current, ...(draft.current ? [draft.current] : [])]
       let markup = ""
       if (st.current.studies.tpo && profiles.current.length) {
@@ -533,7 +662,7 @@ export function CandleChart({
       }
       if (st.current.studies.fvg && fvgs.current.length) {
         // current day = the day of the latest bar (the replay day during a replay)
-        const lastDay = Math.floor((live.current.at(-1)?.time ?? 0) / DAY)
+        const lastDay = focusRef.current?.day ?? Math.floor((live.current.at(-1)?.time ?? 0) / DAY)
         const shown = st.current.studies.fvgAllDays ? fvgs.current : fvgs.current.filter((g) => Math.floor(g.start / DAY) === lastDay)
         markup += renderFvgs(
           shown,
@@ -542,6 +671,17 @@ export function CandleChart({
           w,
           { hideFilled: st.current.studies.fvgHideFilled, bull: col("--profit"), bear: col("--loss"), bg: col("--background") },
         )
+      }
+      if (layersRef.current) {
+        markup += layersRef.current({
+          bars: live.current,
+          toX: (t) => c.timeScale().logicalToCoordinate(m.timeToLogical(t) as never),
+          toY: (p) => s.priceToCoordinate(p),
+          w,
+          h,
+          col,
+          day: focusRef.current?.day,
+        })
       }
       markup += list.map((d) => renderDrawing(d, m, w, h, col, d.id === st.current.selected, { lotSize, bars: live.current })).join("")
       if (st.current.cut && cutX.current != null) {
@@ -641,6 +781,12 @@ export function CandleChart({
   // ---------- selecting / moving drawings ----------
   const onSvgDown = (e: React.PointerEvent<SVGSVGElement>) => {
     const target = e.target as SVGElement
+    const layer = target.getAttribute("data-layer")
+    if (layer) {
+      e.stopPropagation()
+      layerClick.current?.(layer)
+      return
+    }
     const id = target.getAttribute("data-id")
     if (!id) return
     e.stopPropagation()
@@ -754,8 +900,6 @@ export function CandleChart({
           onHidden={setHidden}
           color={color}
           onColor={pickColor}
-          levels={levels}
-          onLevels={setLevels}
           hasSelection={!!selected}
           count={count}
           onDelete={removeSelected}
@@ -764,11 +908,8 @@ export function CandleChart({
             setSelected(null)
             save()
           }}
-          studies={studies}
-          onStudies={setStudies}
-          hasVolume={hasVolume}
           cut={cut}
-          onCut={onCut ? (v) => {
+          onCut={onCut && !onCutting ? (v) => {
             setCut(v)
             cutX.current = null
             if (v) setTool("cursor")
@@ -819,7 +960,7 @@ export function CandleChart({
             onBlur={() => setTextAt(null)}
           />
         )}
-        {legend && (
+        {legend && view.legend && (
           <div className="num pointer-events-none absolute top-2 left-3 z-[1] flex flex-wrap gap-x-3 text-xs">
             {(["open", "high", "low", "close"] as const).map((k) => (
               <span key={k} className="text-muted-foreground">
@@ -829,7 +970,7 @@ export function CandleChart({
             {overlays.length > 0 && <span className="text-muted-foreground">{overlays.map((o) => o.label).join(" · ")}</span>}
           </div>
         )}
-        {hover && !drawing && <HoverCard info={hover} anchor={hover.anchor} />}
+        {hover && !drawing && candleCard && <HoverCard info={hover} anchor={hover.anchor} />}
       </div>
     </div>
   )

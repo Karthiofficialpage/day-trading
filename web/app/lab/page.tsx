@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { Info, Play } from "lucide-react"
 import { toast } from "sonner"
 
@@ -35,7 +35,7 @@ const SESSION_PRESETS: Record<string, string> = {
 type LabForm = {
   symbols: string[]; strategy: string; params: Record<string, number | string | boolean>; timeframe: string
   start: string; end: string; sessions: string; capital: number; sizing: string; sizing_value: number
-  product: string; slippage_pct: number; flat_at_session_end: boolean; name: string
+  product: string; slippage_pct: number; flat_at_session_end: boolean; name: string; contract: "FUT" | "UNITS"
 }
 
 function Field({ label, children, hint }: { label: React.ReactNode; children: React.ReactNode; hint?: React.ReactNode }) {
@@ -58,18 +58,23 @@ function Lab() {
   const [f, setF] = React.useState<LabForm>({
     symbols: ["NIFTY"], strategy: "orb", params: {}, timeframe: "5m",
     start: "2026-01-01", end: isoDate(new Date()), sessions: DEFAULT_SESSIONS, capital: 500000,
-    sizing: "fixed_qty", sizing_value: 1, product: "MIS", slippage_pct: 0.01, flat_at_session_end: true, name: "",
+    sizing: "fixed_qty", sizing_value: 1, product: "MIS", slippage_pct: 0.01, flat_at_session_end: true, name: "", contract: "FUT",
   })
   const set = <K extends keyof LabForm>(k: K, v: LabForm[K]) => setF((x) => ({ ...x, [k]: v }))
 
+  const wanted = useSearchParams().get("strategy")
   React.useEffect(() => {
-    api<StrategyInfo[]>("/strategies").then(setStrategies)
+    api<StrategyInfo[]>("/strategies").then((list) => {
+      setStrategies(list)
+      const w = list.find((x) => x.key === wanted)
+      if (w) setF((x) => ({ ...x, strategy: w.key, params: {}, timeframe: w.default_timeframe, sessions: w.key === "opening_lines" ? "" : x.sessions }))
+    })
     api<RunListItem[]>("/runs").then(setRuns).catch(() => {})
     api<string[]>("/data/days?symbol=NIFTY").then((d) => {
       setDays(d)
       if (d.length) setF((x) => ({ ...x, end: d[d.length - 1] }))
     }).catch(() => {})
-  }, [])
+  }, [wanted])
 
   const strat = strategies.find((s) => s.key === f.strategy)
   const param = (name: string) => f.params[name] ?? strat?.params.find((p) => p.name === name)?.default
@@ -165,21 +170,32 @@ function Lab() {
         <Card>
           <CardHeader>
             <CardTitle>Capital &amp; sizing</CardTitle>
-            <CardDescription>1 NIFTY lot needs about ₹2 lakh margin</CardDescription>
+            <CardDescription>
+              {f.contract === "FUT" ? "1 NIFTY futures lot (65) needs about ₹2 lakh margin, ₹65 a point." : "Small size: single units at the index price, 20% margin (about ₹5,200 a unit), ₹1 a point per unit."}
+            </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-6 sm:grid-cols-3">
+            <Field label="Trade as">
+              <Select value={f.contract} onValueChange={(v) => setF((x) => ({ ...x, contract: v as LabForm["contract"] }))}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="FUT">Futures · lot 65</SelectItem>
+                  <SelectItem value="UNITS">Small size · units</SelectItem>
+                </SelectContent>
+              </Select>
+            </Field>
             <Field label="Capital (₹)"><Input className="num" type="number" value={f.capital} onChange={(e) => set("capital", +e.target.value)} /></Field>
             <Field label="Position size">
               <Select value={f.sizing} onValueChange={(v) => set("sizing", v)}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="fixed_qty">Fixed lots</SelectItem>
+                  <SelectItem value="fixed_qty">{f.contract === "FUT" ? "Fixed lots" : "Fixed units"}</SelectItem>
                   <SelectItem value="risk_pct">Risk % per trade</SelectItem>
                   <SelectItem value="capital_pct">% capital as margin</SelectItem>
                 </SelectContent>
               </Select>
             </Field>
-            <Field label={f.sizing === "risk_pct" ? "Risk %" : f.sizing === "fixed_qty" ? "Lots" : "Margin %"}>
+            <Field label={f.sizing === "risk_pct" ? "Risk %" : f.sizing === "fixed_qty" ? (f.contract === "FUT" ? "Lots" : "Units") : "Margin %"}>
               <Input className="num" type="number" step="0.1" value={f.sizing_value} onChange={(e) => set("sizing_value", +e.target.value)} />
             </Field>
             <Field label="Product">
@@ -212,6 +228,10 @@ function Lab() {
                       <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                       <SelectContent>{p.options.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
                     </Select>
+                  ) : typeof p.default === "boolean" ? (
+                    <Switch checked={!!param(p.name)} onCheckedChange={(v) => set("params", { ...f.params, [p.name]: v })} />
+                  ) : typeof p.default === "string" ? (
+                    <Input value={String(param(p.name))} onChange={(e) => set("params", { ...f.params, [p.name]: e.target.value })} />
                   ) : (
                     <Input className="num" type="number" min={p.min} max={p.max} step={p.step} value={String(param(p.name))}
                       onChange={(e) => set("params", { ...f.params, [p.name]: +e.target.value })} />

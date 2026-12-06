@@ -41,6 +41,10 @@
   /* trading colours */
   --color-profit: var(--profit);
   --color-profit-muted: var(--profit-muted);
+  --color-level: var(--level);
+  --color-value: var(--value);
+  --color-selected: var(--selected);
+  --color-selected-foreground: var(--selected-foreground);
   --color-loss: var(--loss);
   --color-loss-muted: var(--loss-muted);
   --color-buy: var(--buy);
@@ -90,6 +94,10 @@
   --sidebar-border: oklch(0.923 0.003 48.717);
   --sidebar-ring: oklch(0.709 0.01 56.259);
   --profit: oklch(0.6 0.15 155);
+  --level: oklch(0.66 0.16 60);
+  --value: oklch(0.58 0.17 295);
+  --selected: oklch(0.53 0.2 264);
+  --selected-foreground: oklch(0.99 0 0);
   --profit-muted: oklch(0.6 0.15 155 / 14%);
   --loss: oklch(0.6 0.21 25);
   --loss-muted: oklch(0.6 0.21 25 / 14%);
@@ -135,6 +143,10 @@
   --sidebar-border: oklch(1 0 0 / 10%);
   --sidebar-ring: oklch(0.553 0.013 58.071);
   --profit: oklch(0.72 0.16 155);
+  --level: oklch(0.78 0.15 70);
+  --value: oklch(0.72 0.14 295);
+  --selected: oklch(0.62 0.18 264);
+  --selected-foreground: oklch(0.99 0 0);
   --profit-muted: oklch(0.72 0.16 155 / 18%);
   --loss: oklch(0.68 0.19 25);
   --loss-muted: oklch(0.68 0.19 25 / 18%);

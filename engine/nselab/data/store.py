@@ -57,8 +57,10 @@ def normalize(df: pd.DataFrame) -> pd.DataFrame:
     return d.drop_duplicates("ts", keep="last").sort_values("ts").reset_index(drop=True)
 
 
-def save_bars(symbol: str, df: pd.DataFrame, source: str) -> int:
-    """Merge bars into monthly files. Real data replaces synthetic data month by month."""
+def save_bars(symbol: str, df: pd.DataFrame, source: str, replace_days: bool = False) -> int:
+    """Merge bars into monthly files. Real data replaces synthetic data month by month.
+    replace_days: every day in `df` replaces that whole day already stored (one source per day, so the
+    opening candles and the close always come from the same feed)."""
     if df.empty:
         return 0
     d = normalize(df)
@@ -66,6 +68,10 @@ def save_bars(symbol: str, df: pd.DataFrame, source: str) -> int:
     sd.mkdir(parents=True, exist_ok=True)
     with _lock:
         meta = read_meta(symbol)
+        if replace_days:
+            ds = meta.setdefault("day_source", {})
+            for day in d["ts"].dt.date.unique():
+                ds[day.isoformat()] = source
         for month, part in d.groupby(d["ts"].dt.strftime("%Y-%m")):
             f = sd / f"{month}.parquet"
             old_src = meta["months"].get(month)
@@ -73,7 +79,10 @@ def save_bars(symbol: str, df: pd.DataFrame, source: str) -> int:
                 if source == "synthetic" and old_src not in (None, "synthetic"):
                     continue  # never overwrite real data with synthetic data
                 if not (old_src == "synthetic" and source != "synthetic"):
-                    part = pd.concat([pd.read_parquet(f), part]).drop_duplicates("ts", keep="last").sort_values("ts")
+                    old = pd.read_parquet(f)
+                    if replace_days:
+                        old = old[~old["ts"].dt.date.isin(set(part["ts"].dt.date))]
+                    part = pd.concat([old, part]).drop_duplicates("ts", keep="last").sort_values("ts")
             part.reset_index(drop=True).to_parquet(f, index=False)
             meta["months"][month] = source if old_src in (None, "synthetic", source) else "mixed"
         _write_meta(symbol, meta)

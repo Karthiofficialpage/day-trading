@@ -16,12 +16,18 @@ export function DatePicker({
   enabled,
   placeholder = "Pick a date",
   className,
+  size,
+  align = "start",
+  side,
 }: {
   value?: string
   onChange: (v: string) => void
   enabled?: string[]
   placeholder?: string
   className?: string
+  size?: "sm" | "default"
+  align?: "start" | "center" | "end"
+  side?: "top" | "bottom"
 }) {
   const [open, setOpen] = React.useState(false)
   const set = React.useMemo(() => (enabled ? new Set(enabled) : null), [enabled])
@@ -29,12 +35,12 @@ export function DatePicker({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
-        <Button variant="outline" className={cn("num justify-start gap-2 font-normal", !value && "text-muted-foreground", className)}>
+        <Button variant="outline" size={size} className={cn("num justify-start gap-2 font-normal", !value && "text-muted-foreground", className)}>
           <CalendarIcon className="size-4" />
           {value ? fmtDate(value, { weekday: "short", day: "numeric", month: "short", year: "numeric" }) : placeholder}
         </Button>
       </PopoverTrigger>
-      <PopoverContent className="w-auto p-0" align="start">
+      <PopoverContent className="w-auto p-0" align={align} side={side}>
         <Calendar
           mode="single"
           selected={sel}

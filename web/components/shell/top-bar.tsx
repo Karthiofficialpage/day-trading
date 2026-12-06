@@ -23,6 +23,8 @@ const NAV = [
   { href: "/lab", label: "Lab" },
   { href: "/results", label: "Results" },
   { href: "/compare", label: "Compare" },
+  { href: "/strategy", label: "Strategy" },
+  { href: "/glossary", label: "Glossary" },
   { href: "/data", label: "Data" },
 ]
 

@@ -1,7 +1,7 @@
 """Tradable instruments: symbols, lot sizes, margin, data-source keys."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 
 import yaml
@@ -18,6 +18,7 @@ class Instrument:
     margin_pct: float    # % of contract value blocked as margin (MIS for equity)
     csv_names: tuple[str, ...] = ()   # CSV file name prefixes that map to this symbol
     tick: float = 0.05
+    contract: str = "FUT"    # FUT: futures lots · UNITS: single units of the index price, equity MIS rules
 
     @property
     def is_index(self) -> bool:
@@ -29,7 +30,14 @@ class Instrument:
 
     @property
     def display(self) -> str:
+        if self.contract == "UNITS":
+            return f"{self.symbol} units"
         return f"{self.symbol} FUT" if self.is_index else self.symbol
+
+    def as_dict(self) -> dict:
+        return {"symbol": self.symbol, "name": self.name, "kind": self.kind, "lot_size": self.lot_size,
+                "margin_pct": self.margin_pct, "tick": self.tick, "contract": self.contract, "display": self.display,
+                "segment": self.segment}
 
 
 @lru_cache(maxsize=1)
@@ -51,6 +59,22 @@ def get(symbol: str) -> Instrument:
     if symbol not in u:
         raise KeyError(f"Unknown symbol {symbol!r}. Add it to engine/nselab/conf/instruments.yaml")
     return u[symbol]
+
+
+CONTRACTS = {
+    "FUT": "Futures: 1 lot = lot size × index price, futures margin and charges",
+    "UNITS": "Small size: single units at the index price (₹1 a point each), equity intraday margin and charges",
+}
+
+
+def contract(symbol: str, code: str = "FUT") -> Instrument:
+    """The instrument as traded under a contract choice. UNITS lets a small account trade the same
+    index moves 1 unit at a time, like holding a NIFTY ETF with MIS leverage."""
+    ins = get(symbol)
+    if code == "UNITS" and ins.is_index:
+        lev = float(yaml.safe_load((CONFIG_DIR / "instruments.yaml").read_text()).get("equity_mis_leverage", 5))
+        return replace(ins, kind="equity", lot_size=1, margin_pct=100.0 / lev, contract="UNITS")
+    return ins
 
 
 def round_tick(price: float, tick: float = 0.05) -> float:
