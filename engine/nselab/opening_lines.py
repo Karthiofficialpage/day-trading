@@ -95,13 +95,17 @@ def zone(close: float, start: float, step: float = 50, band: float = 15) -> int 
 #   1. Setup gate     no starting line (doji opening, or opening candles not closed yet)  -> no trades.
 #   2. Time gate      entries only between `entry_from` and `entry_until`; MIS square-off at `squareoff`.
 #   3. Session gate   (backtests) entries only inside the chosen session windows; optional flat at session end.
-#   4. Position gate  one position at a time. A new signal while in a trade follows `on_opposite`:
-#                     ignore it, exit, or exit and reverse. A same-direction signal is always ignored.
+#   4. Position gate  with `parallel` (default) a new signal opens another trade alongside the open ones,
+#                     each with its own target and stop, up to `max_open` at once (options: same direction
+#                     only). Without it, one position at a time: a new signal follows `on_opposite`
+#                     (ignore, exit, or exit and reverse); a same-direction signal is ignored.
 #   5. Day limit      at most `max_trades` entries per day (0, the default, = no limit).
 #   6. No room        skip when the close is already at or past the target (or the stop).
+#   7. Near target    (E1) skip when the signal close is already inside the target level's ±band zone.
 # Exits are resting orders, like an algo on Kite Connect places them right after the entry fills:
-#   target  LIMIT at the next level in the trade's direction
-#   stop    SL-M (or SL with a buffer) at the level on the other side
+#   target  LIMIT `target_gap` (2) points before the next level in the trade's direction; a wick touching it fills
+#   stop    SL-M (or SL with a buffer) at the trigger candle's low (long) / high (short), never more than
+#           `stop_max` (25) points from the fill. Other modes: the opposite level, the level's band, points.
 # The two are linked one-cancels-other. If a single candle touches both, the stop is assumed first.
 #   next close (user's rule, 2026-12-05) the first candle after the entry, on the trade's own candle size
 #                   (5m for a 5-minute trade), must not close worse than the signal candle's close: a long
@@ -133,7 +137,10 @@ class Rules:
     band: float = 15.0
     # entry E1: 15-point close past a level
     entry_e1: bool = True
-    cross: str = "open"            # open: candle opened on the other side | prev_close | wick
+    cross: str = "open"            # open: candle opened on the other side (default; user 2026-12-05 after the
+                                   #   2026 backtest: real moves lost ~5,000 pts more) | prev_close | wick
+                                   # | move: a real move (the close leaves the band on the far side of a level,
+                                   #   from the last real close on the near side) | open_or_move: either
     timeframe: int = 1             # candle size in minutes that the rule reads
     direction: str = "both"        # both | long | short
     # entry V1-V4: value area (see value_area.py), read on its own candle size
@@ -151,7 +158,17 @@ class Rules:
     # exits
     target: str = "next_level"     # next_level | none
     target_fill: str = "touch"     # touch: LIMIT, filled when a wick reaches it | close: a candle must close at/past it
-    stop: str = "opposite_level"   # opposite_level | level_band | points (stop_pts from the entry price)
+    stop: str = "signal_candle"    # signal_candle (default, user 2026-12-05): the candle that decided the entry -
+                                   #   its low for a buy, its high for a sell. Best of the stops in the 2026 backtest.
+                                   # | signal_close: that candle's close +/- stop_offset
+                                   # | opposite_level | level_band | points (stop_pts from the entry price)
+    stop_on: str = "touch"         # touch: SL-M resting in the API, out at the stop price | close: out when a
+                                   # candle closes past it (market at the next open; graded at that close)
+    stop_offset: float = 10.0      # signal_close stop: this many points past the close (long below, short above)
+    stop_max: float = 0.0          # signal_candle stop: never more than this many points from the entry (0 = no cap;
+                                   # the 25-point cap lost slightly more in 2026)
+    target_gap: float = 2.0        # take profit this many points before the target level (0 = at the level)
+    near_target: bool = True       # E1: skip when the signal close is already inside the target level's noise band
     stop_pts: float = 15.0         # for stop = points
     wait_candles: int = 0          # points stop: give the trade this many candles before the stop counts
     check: str = "past_stop"       # at the last waiting candle's close, exit if it is: past_stop | not_in_profit
@@ -168,7 +185,9 @@ class Rules:
     # gates
     max_trades: int = 0            # 0 = no daily limit (user, 2026-12-05: off for now)
     no_room: bool = True
-    on_opposite: str = "ignore"    # ignore | exit | reverse
+    on_opposite: str = "ignore"    # ignore | exit | reverse (when parallel trades are off)
+    parallel: bool = True          # a new signal may open another trade while one is running (user, 2026-12-05)
+    max_open: int = 2              # parallel trades open at once (0 = no limit)
     entry_from: str = "09:17"
     entry_until: str = "15:00"
     squareoff: str = "15:20"
@@ -189,44 +208,81 @@ class Rules:
         return asdict(self)
 
 
-def entry_signal(o: float, h: float, l: float, c: float, prev_close: float | None, start: float, r: Rules) -> dict | None:
-    """E1 on one closed candle. Returns side, crossed level, target and stop, or None."""
+_FIRST = object()   # prev_zone before the day's first real close
+
+
+def real_move(c: float, prev_zone, start: float, r: Rules) -> tuple[bool, float] | None:
+    """A close that leaves a level's band on the far side, coming from the last real close's gap between
+    levels (or, for the day's first real close, from the starting line). Returns (up, crossed level).
+    Mirrors realMoves() on the chart (the ▲/▼ markers)."""
+    z = zone(c, start, r.step, r.band)
+    if z is None or z == prev_zone:
+        return None
+    up = z >= 0 if prev_zone is _FIRST or prev_zone is None else z > prev_zone
+    k = z if up else z + 1
+    return up, start + k * r.step
+
+
+def entry_signal(o: float, h: float, l: float, c: float, prev_close: float | None, start: float, r: Rules,
+                 prev_zone=_FIRST) -> dict | None:
+    """E1 on one closed candle. Returns side, crossed level, target and stop, or None.
+    prev_zone: the gap between levels of the last real close before this candle (see real_move)."""
     if not r.entry_e1 or c == o:
         return None
     up = c > o
     if (up and r.direction == "short") or (not up and r.direction == "long"):
         return None
-    ref = {"open": o, "prev_close": prev_close if prev_close is not None else o, "wick": l if up else h}[r.cross]
-    lo, hi = min(ref, c, l), max(ref, c, h)
-    k0, k1 = int((lo - start) // r.step) - 1, int((hi - start) // r.step) + 2
-    best = None
-    for k in range(k0, k1):
-        L = start + k * r.step
-        if up and c >= L + r.band and ref < L:
-            best = L if best is None or L > best else best
-        if not up and c <= L - r.band and ref > L:
-            best = L if best is None or L < best else best
+    best, via = None, "open"
+    if r.cross != "move":
+        mode = "open" if r.cross == "open_or_move" else r.cross
+        ref = {"open": o, "prev_close": prev_close if prev_close is not None else o, "wick": l if up else h}[mode]
+        lo, hi = min(ref, c, l), max(ref, c, h)
+        k0, k1 = int((lo - start) // r.step) - 1, int((hi - start) // r.step) + 2
+        for k in range(k0, k1):
+            L = start + k * r.step
+            if up and c >= L + r.band and ref < L:
+                best = L if best is None or L > best else best
+            if not up and c <= L - r.band and ref > L:
+                best = L if best is None or L < best else best
+    if best is None and r.cross in ("move", "open_or_move"):
+        m = real_move(c, prev_zone, start, r)
+        if m and m[0] == up:
+            best, via = m[1], "move"
     if best is None:
         return None
     L = best
     d = 1 if up else -1
     target = L + d * r.step if r.target == "next_level" else None
     opposite = L - d * r.step
-    if r.stop == "points":
+    if r.stop == "signal_close":
+        stop = c - d * r.stop_offset
+    elif r.stop == "signal_candle":
+        stop = l if up else h
+        if r.stop_max and (c - stop) * d > r.stop_max:
+            stop = c - d * r.stop_max
+    elif r.stop == "points":
         stop = c - d * r.stop_pts            # from the entry (the signal close here; the fill price for trades)
     elif r.stop == "level_band":
         stop = L - d * r.band
     else:
         stop = opposite
     hard = opposite if (r.stop == "points" and r.wait_candles > 0 and r.hard_stop == "opposite_level") else None
+    take = None if target is None else target - d * r.target_gap
+    why = f"closed {abs(c - L):.1f} pts {'above' if up else 'below'} {L:,.2f} (needs {r.band:g})"
+    if via == "move":
+        why += ", real move"
     return {"side": "BUY" if up else "SELL", "level": round(L, 2), "target": None if target is None else round(target, 2),
-            "stop": round(stop, 2), "hard_stop": None if hard is None else round(hard, 2), "close": c,
-            "k": int(round((L - start) / r.step))}
+            "take": None if take is None else round(take, 2), "why": why,
+            "candle_stop": round(l if up else h, 2), "stop": round(stop, 2), "hard_stop": None if hard is None else round(hard, 2), "close": c,
+            "k": int(round((L - start) / r.step)), "via": via}
 
 
 class Trader:
     """Runs the rule stack for one symbol on top of a SimBroker, the way an algo uses the Kite API:
     place_order(MARKET) after a signal candle closes, then a LIMIT target and an SL-M stop linked OCO.
+
+    Several trades may run at once (parallel). Each is a "leg": its orders carry meta["leg"], so its
+    target and stop close only that trade, and the broker books its P&L on its own.
 
     Call order for every 1-minute bar: broker.process_bar(...) -> trader.on_bar(ts, bar, fills)."""
 
@@ -240,9 +296,11 @@ class Trader:
         self.setup: dict | None = None
         self.minute_bars: list[tuple] = []      # today's 1m bars (ts, o, h, l, c)
         self.prev_close: float | None = None
+        self.prev_zone = _FIRST                 # gap between levels of the last real close today
         self.trades_today = 0
-        self.pending: dict | None = None        # entry placed, waiting for its fill
-        self.active: dict | None = None         # the open trade's exit plan (wait-and-assess, close-based target)
+        self.pending: dict[str, dict] = {}      # entry order id -> its signal, waiting for the fill
+        self.legs: dict[int, dict] = {}         # leg id -> the open trade's exit plan
+        self._leg_ids = 0
         self.signals: list[dict] = []           # every signal and what happened to it
         self.prev_bars: list[tuple] | None = None  # yesterday's 1m bars (value-area profile)
         self.va: ValueArea | None = None
@@ -256,18 +314,42 @@ class Trader:
     def _pos(self) -> int:
         return self.b.net_qty(self.symbol)
 
-    def _cancel_exits(self, reason: str) -> None:
+    def _key(self, leg: int) -> tuple:
+        return (self.symbol, self.r.product, leg)
+
+    def _sync_legs(self) -> None:
+        """Forget trades the broker has closed (target, stop, square-off)."""
+        for leg in [k for k in self.legs if self._key(k) not in self.b.open_trades]:
+            del self.legs[leg]
+
+    def _open_legs(self) -> list[dict]:
+        self._sync_legs()
+        return [a for a in self.legs.values() if not a["done"]]
+
+    def _cancel_exits(self, reason: str, leg: int | None = None) -> None:
         for o in self.b.orders.values():
             if o.symbol == self.symbol and o.tag in (TAG_TARGET, TAG_STOP) and o.order_type != "MARKET" \
-                    and o.status in ("OPEN", "TRIGGER PENDING"):
+                    and o.status in ("OPEN", "TRIGGER PENDING") and (leg is None or o.meta.get("leg") == leg):
                 self.b.cancel_order(o.id, reason)
+
+    def _flatten(self, ts, price, reason: str) -> None:
+        self.b.square_off(self.symbol, ts, price, reason=reason, products=(self.r.product,))
+        self.legs.clear()
 
     def _new_day(self, d) -> None:
         if self.minute_bars:
             self.prev_bars = self.minute_bars
         self.va = None
         self.day, self.setup, self.minute_bars = d, None, []
-        self.trades_today, self.pending, self.active = 0, None, None
+        self.trades_today, self.pending, self.legs = 0, {}, {}
+        self.prev_zone = _FIRST
+
+    def _track_zone(self, close: float, close_min: int) -> None:
+        s = self.setup
+        if s and s["start"] is not None and close_min > OPEN_MIN + 2:
+            z = zone(close, s["start"], self.r.step, self.r.band)
+            if z is not None:
+                self.prev_zone = z
 
     # ---------- warm-up (bars already played before auto-trading was switched on) ----------
     def warm(self, df) -> None:
@@ -280,6 +362,7 @@ class Trader:
             close_min = ts.hour * 60 + ts.minute + 1
             if (close_min - OPEN_MIN) % self.r.timeframe == 0:
                 self.prev_close = row.close
+                self._track_zone(row.close, close_min)
             if self.r.entry_va and (close_min - OPEN_MIN) % self.r.va_timeframe == 0:
                 self._va_signal(close_min)            # keep the value-area state (no orders while warming)
 
@@ -300,14 +383,14 @@ class Trader:
         b = self.b
         b.now = ts + pd.Timedelta(minutes=1)
         # time exits
-        if self._pos() and close_min >= _hm(self.r.squareoff) and self.r.product == "MIS":
-            b.square_off(self.symbol, b.now, c, reason="auto square-off 15:20")
+        if (self._pos() or self.legs) and close_min >= _hm(self.r.squareoff) and self.r.product == "MIS":
+            self._flatten(b.now, c, "auto square-off 15:20")
             return
-        if self._pos() and self.flat_at_session_end and self.sessions:
+        if (self._pos() or self.legs) and self.flat_at_session_end and self.sessions:
             from .sessions import session_index
             si = session_index(self.sessions, close_min - 1)
             if si is not None and close_min >= self.sessions[si].end:
-                b.square_off(self.symbol, b.now, c, reason="session end", products=(self.r.product,))
+                self._flatten(b.now, c, "session end")
         self._next_close(ts, close_min, c)
         # evaluate on the close of each `timeframe` candle
         if (close_min - OPEN_MIN) % self.r.timeframe == 0:
@@ -316,6 +399,7 @@ class Trader:
             self.prev_close = tc
             self._manage(tc)
             self._evaluate(ts, (to, th, tl, tc), prev, close_min)
+            self._track_zone(tc, close_min)
         # value-area rules on their own candle size
         if self.r.entry_va and (close_min - OPEN_MIN) % self.r.va_timeframe == 0:
             sig = self._va_signal(close_min)
@@ -350,64 +434,63 @@ class Trader:
         return self.va.on_candle(*self._chunk(n), start)
 
     # ---------- exits that are decided on a candle's close ----------
-    def _exit_market(self, tag: str, reason: str) -> None:
-        a = self.active
-        self._cancel_exits(reason)
-        pos = self._pos()
-        if pos:
-            self.b.place_order(self.symbol, "SELL" if pos > 0 else "BUY", abs(pos), "MARKET", self.r.product, tag=tag)
-        if a:
-            a["done"] = True
+    def _exit_market(self, a: dict, tag: str, reason: str) -> None:
+        self._cancel_exits(reason, a["leg"])
+        t = self.b.open_trades.get(self._key(a["leg"]))
+        if t:
+            self.b.place_order(self.symbol, "SELL" if a["long"] else "BUY", t.qty - t._exit_qty, "MARKET",
+                               self.r.product, tag=tag, meta={"leg": a["leg"]})
+        a["done"] = True
 
     def _next_close(self, ts, close_min: int, c: float) -> None:
         """Next-candle exit: the first full candle after the entry must not close worse than the signal close."""
-        a = self.active
-        if not a or a.get("done") or a["next_checked"] or a.get("signal_close") is None:
-            return
-        if not self._pos():
-            return
-        tf = a["tf"]
-        if (close_min - OPEN_MIN) % tf or ts + pd.Timedelta(minutes=1) <= a["since"]:
-            return
-        a["next_checked"] = True
-        d = 1 if a["long"] else -1
-        if (c - a["signal_close"]) * d < 0:
-            self._exit_market(TAG_NEXT, "next candle closed against the signal close")
+        for a in self._open_legs():
+            if a["next_checked"] or a.get("signal_close") is None:
+                continue
+            tf = a["tf"]
+            if (close_min - OPEN_MIN) % tf or ts + pd.Timedelta(minutes=1) <= a["since"]:
+                continue
+            a["next_checked"] = True
+            d = 1 if a["long"] else -1
+            if (c - a["signal_close"]) * d < 0:
+                self._exit_market(a, TAG_NEXT, "next candle closed against the signal close")
 
     def _manage(self, close: float) -> None:
-        a, r = self.active, self.r
-        if not a or a.get("done"):
-            return
-        if not self._pos():
-            self.active = None
-            return
-        a["candles"] += 1
-        d = 1 if a["long"] else -1
-        if a["target"] is not None and r.target_fill == "close" and (close - a["target"]) * d >= 0:
-            return self._exit_market(TAG_TARGET, "target closed")
-        if not a["checked"] and a["candles"] >= r.wait_candles:
-            a["checked"] = True
-            bad = (close - a["stop"]) * d <= 0 if r.check == "past_stop" else (close - a["entry"]) * d <= 0
-            if bad:
-                return self._exit_market(TAG_CHECK, f"{r.wait_candles}-candle check")
-            # the trade passed the check: the points stop now rests in the market
-            self._cancel_exits("stop moves after the check")
-            self._rest_exits(a["stop"], a["target"] if r.target_fill == "touch" else None, a["qty"], a["long"])
+        r = self.r
+        for a in self._open_legs():
+            a["candles"] += 1
+            d = 1 if a["long"] else -1
+            if a["target"] is not None and r.target_fill == "close" and (close - a["target"]) * d >= 0:
+                self._exit_market(a, TAG_TARGET, "target closed")
+                continue
+            if r.stop_on == "close" and a["checked"] and (close - a["stop"]) * d <= 0:
+                self._exit_market(a, TAG_STOP, "closed past the stop")
+                continue
+            if not a["checked"] and a["candles"] >= r.wait_candles:
+                a["checked"] = True
+                bad = (close - a["stop"]) * d <= 0 if r.check == "past_stop" else (close - a["entry"]) * d <= 0
+                if bad:
+                    self._exit_market(a, TAG_CHECK, f"{r.wait_candles}-candle check")
+                    continue
+                # the trade passed the check: the points stop now rests in the market
+                self._cancel_exits("stop moves after the check", a["leg"])
+                self._rest_exits(a["leg"], a["stop"] if r.stop_on == "touch" else None,
+                                 a["target"] if r.target_fill == "touch" else None, a["qty"], a["long"])
 
     def _evaluate(self, ts, bar, prev, close_min) -> None:
-        r, b = self.r, self.b
+        r = self.r
         s = self.setup
         if not s or s["start"] is None:                                   # 1. setup gate
             return
         if close_min <= OPEN_MIN + 2:                                     # opening candles set the line
             return
-        sig = entry_signal(*bar, prev, s["start"], r)
+        sig = entry_signal(*bar, prev, s["start"], r, self.prev_zone)
         if not sig:
             return
         self._enter(ts, {**sig, "rule": "E1"}, bar, close_min, r.timeframe)
 
     def _enter(self, ts, sig, bar, close_min, tf) -> None:
-        """Gates 2-6 and the entry order, for a signal from any entry rule."""
+        """Gates 2-7 and the entry order, for a signal from any entry rule."""
         r, b = self.r, self.b
         sig = {**sig, "time": (ts + pd.Timedelta(minutes=1) - pd.Timedelta(minutes=tf)).isoformat(),
                "closed_at": (ts + pd.Timedelta(minutes=1)).isoformat()}
@@ -417,17 +500,24 @@ class Trader:
             from .sessions import session_index
             if session_index(self.sessions, close_min) is None:
                 return self._log(sig, "skipped", reason="outside session")
-        pos = self._pos()
         want = 1 if sig["side"] == "BUY" else -1
         if self.pending:
             return self._log(sig, "skipped", reason="entry order pending")
-        if pos:                                                           # 4. position gate
-            if (pos > 0) == (want > 0) or r.on_opposite == "ignore":
-                return self._log(sig, "skipped", reason="already in a trade")
-            self._cancel_exits("opposite signal")
-            b.square_off(self.symbol, b.now, bar[3], reason="opposite signal", products=(r.product,))
-            if r.on_opposite == "exit":
-                return self._log(sig, "exit only", reason="closed the open trade")
+        open_ = self._open_legs()
+        if open_ or self._pos():                                          # 4. position gate
+            opposite = any(a["long"] != (want > 0) for a in open_)
+            # options: a long is a CE and a short a PE; both at once can't share one netted position here
+            can_add = r.parallel and open_ and not (opposite and b.ins(self.symbol).contract == "OPT")
+            if can_add and r.max_open and len(open_) >= r.max_open:
+                return self._log(sig, "skipped", reason=f"{len(open_)} trades already open (max {r.max_open})")
+            if not can_add:
+                same = not open_ or not opposite
+                if same or r.on_opposite == "ignore":
+                    return self._log(sig, "skipped", reason="already in a trade")
+                self._cancel_exits("opposite signal")
+                self._flatten(b.now, bar[3], "opposite signal")
+                if r.on_opposite == "exit":
+                    return self._log(sig, "exit only", reason="closed the open trade")
         if r.max_trades and self.trades_today >= r.max_trades:            # 5. day limit (0 = no limit)
             return self._log(sig, "skipped", reason=f"max {r.max_trades} trades a day")
         c = bar[3]
@@ -435,8 +525,11 @@ class Trader:
             t = sig["target"]
             if t is not None and ((want > 0 and c >= t) or (want < 0 and c <= t)):
                 return self._log(sig, "skipped", reason="close already past the target")
-            if (want > 0 and c <= sig["stop"]) or (want < 0 and c >= sig["stop"]):
+            if (want > 0 and c < sig["stop"]) or (want < 0 and c > sig["stop"]):
                 return self._log(sig, "skipped", reason="close already past the stop")
+        t = sig.get("target")                                             # 7. near target (user, 2026-12-05)
+        if r.near_target and sig.get("rule", "E1") == "E1" and t is not None and (t - c) * want < r.band:
+            return self._log(sig, "skipped", reason=f"inside the next level's ±{r.band:g} zone ({abs(t - c):.1f} pts to target)")
         ins = b.ins(self.symbol)
         per_lot = ins.unit_margin(c, r.product) * self.lot      # options: premium × lot qty
         # keep ~2% free for slippage and charges, as Kite blocks a little extra on market orders
@@ -446,14 +539,16 @@ class Trader:
             need = per_lot * max(1, lots)
             return self._log(sig, "skipped", reason=f"not enough capital: {lots} {'lot' if self.lot > 1 else 'unit'}{'s' if lots != 1 else ''} needs ₹{need:,.0f} margin, ₹{max(b.available(), 0):,.0f} free")
         qty = lots * self.lot
-        o = b.place_order(self.symbol, sig["side"], qty, "MARKET", r.product, tag=TAG_ENTRY, meta={"trade_meta": {
+        self._leg_ids += 1
+        leg = self._leg_ids
+        o = b.place_order(self.symbol, sig["side"], qty, "MARKET", r.product, tag=TAG_ENTRY, meta={"leg": leg, "trade_meta": {
             "strategy": "opening_lines", "rule": sig["rule"], "level": sig["level"], "target": sig["target"],
-            "stop": sig["stop"], "signal_ts": sig["closed_at"], "signal_close": round(c, 2)}})
+            "stop": sig["stop"], "take": sig.get("take"), "signal_ts": sig["closed_at"], "signal_close": round(c, 2)}})
         if o.status == "REJECTED":
             return self._log(sig, "rejected", reason=o.reason)
         self.trades_today += 1
-        self.pending = {"order": o.id, **sig, "tf": tf}
-        self._log(sig, "entered", order_id=o.id)
+        self.pending[o.id] = {"order": o.id, "leg": leg, **sig, "tf": tf}
+        self._log(sig, "entered", order_id=o.id, parallel=len(open_) if open_ else 0)
         if r.fill == "signal_close":
             f = b._fill(o, round_tick(c), b.now)
             self._place_exits(f)
@@ -461,35 +556,36 @@ class Trader:
     # ---------- fills ----------
     def _on_fills(self, ts, bar, fills) -> None:
         for f in fills:
-            if f.symbol == self.symbol and f.tag == TAG_ENTRY and self.pending and self.pending["order"] == f.order_id:
+            if f.symbol == self.symbol and f.tag == TAG_ENTRY and f.order_id in self.pending:
                 self._place_exits(f)
                 # exits rest from the moment of the fill: check the rest of this same candle too
                 self.b.process_bar(self.symbol, ts, *bar[:4])
+        self._sync_legs()
 
-    def _rest_exits(self, stop: float | None, target: float | None, qty: int, long_: bool) -> None:
-        """Resting exit orders, linked one-cancels-other: SL-M (or SL) stop and LIMIT target."""
+    def _rest_exits(self, leg: int, stop: float | None, target: float | None, qty: int, long_: bool) -> None:
+        """Resting exit orders for one trade, linked one-cancels-other: SL-M (or SL) stop and LIMIT target."""
         r, b = self.r, self.b
         side = "SELL" if long_ else "BUY"
         oco = b.new_oco()
         ltp = b.ltp.get(self.symbol)
+        meta = {"leg": leg}
         if stop is not None:
             if ltp is not None and ((long_ and ltp <= stop) or (not long_ and ltp >= stop)):   # already through it
-                b.square_off(self.symbol, b.now, ltp, reason=TAG_STOP, products=(r.product,))
+                b.close_leg(self.symbol, r.product, leg, b.now, ltp, reason=TAG_STOP)
                 return
             if r.stop_order == "SL":
                 px = stop - r.sl_buffer if long_ else stop + r.sl_buffer
-                so = b.place_order(self.symbol, side, qty, "SL", r.product, price=px, trigger=stop, tag=TAG_STOP, oco=oco)
+                so = b.place_order(self.symbol, side, qty, "SL", r.product, price=px, trigger=stop, tag=TAG_STOP, oco=oco, meta=meta)
             else:
-                so = b.place_order(self.symbol, side, qty, "SL-M", r.product, trigger=stop, tag=TAG_STOP, oco=oco)
+                so = b.place_order(self.symbol, side, qty, "SL-M", r.product, trigger=stop, tag=TAG_STOP, oco=oco, meta=meta)
             if so.status == "REJECTED":
-                b.square_off(self.symbol, b.now, ltp, reason=TAG_STOP, products=(r.product,))
+                b.close_leg(self.symbol, r.product, leg, b.now, ltp, reason=TAG_STOP)
                 return
         if target is not None:
-            b.place_order(self.symbol, side, qty, "LIMIT", r.product, price=target, tag=TAG_TARGET, oco=oco)
+            b.place_order(self.symbol, side, qty, "LIMIT", r.product, price=target, tag=TAG_TARGET, oco=oco, meta=meta)
 
     def _place_exits(self, f) -> None:
-        p, r, b = self.pending, self.r, self.b
-        self.pending = None
+        p, r, b = self.pending.pop(f.order_id, None), self.r, self.b
         if not p:
             return
         long_ = f.side == "BUY"
@@ -497,17 +593,28 @@ class Trader:
         b.ltp[self.symbol] = f.price
         e1 = p.get("rule", "E1") == "E1"                               # value-area trades keep their wick stop
         stop = round_tick(f.price - d * r.stop_pts) if (e1 and r.stop == "points") else p["stop"]   # points: from the fill
+        if e1 and r.stop == "signal_candle" and p.get("candle_stop") is not None:
+            stop = p["candle_stop"]                                     # the trigger candle's low / high ...
+            if r.stop_max and (f.price - stop) * d > r.stop_max:
+                stop = round_tick(f.price - d * r.stop_max)             # ... but never more than stop_max from the fill
+        if e1 and r.stop == "signal_close":
+            stop = round_tick(p["close"] - d * r.stop_offset)
+        take = None if p["target"] is None else round_tick(p["target"] - d * r.target_gap)
         waiting = e1 and r.stop == "points" and r.wait_candles > 0
-        ot = b.open_trades.get((self.symbol, r.product))
+        leg = p["leg"]
+        ot = b.open_trades.get(self._key(leg))
         if ot:
             ot.meta["stop"] = stop                                      # the real stop, from the fill
+            ot.meta["take"] = take
             ot.meta["hard_stop"] = p.get("hard_stop") if waiting else None
-        self.active = {"long": long_, "entry": f.price, "qty": f.qty, "stop": stop, "target": p["target"],
-                       "candles": 0, "checked": not waiting, "done": False,
-                       "signal_close": p.get("close"), "tf": p.get("tf", r.timeframe), "since": f.ts,
-                       "next_checked": not r.next_close_exit}
+        self.legs[leg] = {"leg": leg, "long": long_, "entry": f.price, "qty": f.qty, "stop": stop, "target": take,
+                          "candles": 0, "checked": not waiting, "done": False,
+                          "signal_close": p.get("close"), "tf": p.get("tf", r.timeframe), "since": f.ts,
+                          "next_checked": not r.next_close_exit}
         first_stop = p.get("hard_stop") if waiting else stop          # while waiting only the safety stop rests
-        self._rest_exits(first_stop, p["target"] if r.target_fill == "touch" else None, f.qty, long_)
+        if r.stop_on == "close" and not waiting:
+            first_stop = None                                           # the stop is checked on each close instead
+        self._rest_exits(leg, first_stop, take if r.target_fill == "touch" else None, f.qty, long_)
 
 
 def trades_view(b, symbol: str, last_close: float | None, day=None) -> list[dict]:
@@ -519,8 +626,8 @@ def trades_view(b, symbol: str, last_close: float | None, day=None) -> list[dict
         x = t.as_dict()
         x["points"] = round((x["exit_price"] - x["entry_price"]) * (1 if x["direction"] == "LONG" else -1), 2)
         out.append(x)
-    for (sym, _), t in b.open_trades.items():
-        if sym == symbol and t.entry_tag == TAG_ENTRY and last_close is not None:
+    for t in b.open_trades.values():
+        if t.symbol == symbol and t.entry_tag == TAG_ENTRY and last_close is not None:
             x = t.as_dict()
             d = 1 if x["direction"] == "LONG" else -1
             x.update({"exit_ts": None, "exit_price": round(last_close, 2), "exit_reason": "open",
@@ -544,7 +651,7 @@ def simulate(df: pd.DataFrame, symbol: str, rules: Rules, capital: float = 1e9, 
         b.now = row.ts
         fills = b.process_bar(symbol, row.ts, *bar)
         t.on_bar(row.ts, bar, fills)
-    if b.net_qty(symbol) and not df.empty:
+    if b.has_open(symbol) and not df.empty:
         b.square_off(symbol, b.now, float(df["close"].iloc[-1]), reason="open")  # still running: mark at last close
     trades = [x.as_dict() for x in b.trades]
     for x in trades:
@@ -580,7 +687,8 @@ def grade(signals: list[dict], df: pd.DataFrame, rules: Rules, live: bool = Fals
         g = g[(g["ts"] >= t0) & (g["ts"].dt.hour * 60 + g["ts"].dt.minute < sq)]
         long_ = s["side"] == "BUY"
         d = 1 if long_ else -1
-        ref, tgt, stop = s["close"], s.get("target"), s["stop"]
+        ref, stop = s["close"], s["stop"]
+        tgt = s.get("take", s.get("target"))         # the take-profit price: target_gap before the level
         waiting = rules.stop == "points" and rules.wait_candles > 0 and s.get("rule", "E1") == "E1"
         live_stop = s.get("hard_stop") if waiting else stop       # what can stop us out right now
         candles, checked = 0, not waiting
@@ -592,7 +700,8 @@ def grade(signals: list[dict], df: pd.DataFrame, rules: Rules, live: bool = Fals
             fav = (row.high - ref) if long_ else (ref - row.low)
             adv = (ref - row.low) if long_ else (row.high - ref)
             mfe, mae = max(mfe, fav), max(mae, adv)
-            hit_stop = live_stop is not None and (row.low <= live_stop if long_ else row.high >= live_stop)
+            by_close = rules.stop_on == "close" and checked
+            hit_stop = live_stop is not None and not by_close and (row.low <= live_stop if long_ else row.high >= live_stop)
             hit_tgt = tgt is not None and rules.target_fill == "touch" and (row.high >= tgt if long_ else row.low <= tgt)
             if hit_stop:
                 outcome, at, pts = "wrong", row.ts, (live_stop - ref) * d
@@ -609,6 +718,9 @@ def grade(signals: list[dict], df: pd.DataFrame, rules: Rules, live: bool = Fals
                 candles += 1
                 if tgt is not None and rules.target_fill == "close" and (row.close - tgt) * d >= 0:
                     outcome, at, pts = "right", row.ts, (row.close - ref) * d
+                    break
+                if by_close and (row.close - stop) * d <= 0:
+                    outcome, at, pts = "wrong", row.ts, (row.close - ref) * d
                     break
                 if not checked and candles >= rules.wait_candles:
                     checked = True

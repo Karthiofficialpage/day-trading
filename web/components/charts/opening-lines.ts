@@ -210,6 +210,12 @@ export function renderTrades(ctx: LayerCtx, trades: StrategyTrade[], signals: St
   const fg = col("--foreground")
   const muted = col("--muted-foreground")
   const tf = Math.max(1, opts.timeframe) * 60
+  const spacing = bars.length > 1 ? bars[1].time - bars[0].time : 60
+  const bx0 = toX(bars[0].time), bx1 = bars.length > 1 ? toX(bars[1].time) : null
+  const half = bx0 != null && bx1 != null ? Math.max(2, Math.abs(bx1 - bx0) * 0.42) : 4
+  // the trade each signal opened (its MARKET order filled at the next candle's open)
+  const bySignal = new Map<string, StrategyTrade>()
+  for (const t of trades) if (t.signal_ts) bySignal.set(t.signal_ts, t)
   for (const t of trades) {
     if (!visible(t.entry_chart)) continue
     const x0 = toX(t.entry_chart)
@@ -226,6 +232,9 @@ export function renderTrades(ctx: LayerCtx, trades: StrategyTrade[], signals: St
     const res = open ? fg : t.points >= 0 ? up : dn
     if (opts.zones) {
       if (yt != null) out += `<rect x="${x0}" y="${Math.min(ye, yt)}" width="${width}" height="${Math.abs(yt - ye)}" fill="${up}" fill-opacity="0.12"/>`
+      // the take-profit LIMIT, a couple of points before the target level
+      const yk = t.take != null && t.take !== t.target ? toY(t.take) : null
+      if (yk != null) out += `<line x1="${x0}" x2="${x0 + width}" y1="${yk}" y2="${yk}" stroke="${up}" stroke-width="1" stroke-dasharray="1 2"/>`
       out += `<rect x="${x0}" y="${Math.min(ye, ys)}" width="${width}" height="${Math.abs(ys - ye)}" fill="${dn}" fill-opacity="0.10"/>`
       // the waiting window of a points stop, and the candle that decides
       if (opts.stop === "points" && opts.waitCandles > 0) {
@@ -271,13 +280,16 @@ export function renderTrades(ctx: LayerCtx, trades: StrategyTrade[], signals: St
     const isVa = s.rule.startsWith("V")
     if (!skipped && !(isVa ? opts.va : opts.e1)) continue
     if (skipped && isVa && !opts.va) continue
-    const x = toX(s.time_chart)
-    const y = toY(s.close)
-    if (x == null || y == null || x < 0 || x > w) continue
     const buy = s.side === "BUY"
     const c = skipped ? col("--muted-foreground") : buy ? col("--buy") : col("--sell")
-    const yy = buy ? y + 14 : y - 14
-    out += `<circle cx="${x}" cy="${yy}" r="${skipped ? 3 : 4}" fill="${skipped ? bg : c}" stroke="${c}" stroke-width="1.5"/>`
+    // an entered signal is drawn where the order filled: the next candle's open
+    const tr = skipped ? undefined : bySignal.get(s.closed_at)
+    const x = toX(tr ? tr.entry_chart : s.time_chart)
+    const y = toY(tr ? tr.entry_price : s.close)
+    if (x == null || y == null || x < 0 || x > w) continue
+    if (tr && opts.reasons) out += entryReason(ctx, s, tr, x, y, half, spacing, c, bg)
+    const yy = tr ? y : buy ? y + 14 : y - 14
+    if (!tr || !opts.paths) out += `<circle cx="${x}" cy="${yy}" r="${skipped ? 3 : 4}" fill="${skipped ? bg : c}" stroke="${c}" stroke-width="1.5"/>`
     // prediction result: ✓ target first, ✗ stop first, ○ neither by square-off, … still running
     const res = opts.outcomes && s.outcome
       ? s.outcome === "right" ? { g: "✓", c: up } : s.outcome === "wrong" ? { g: "✗", c: dn } : s.outcome === "open" ? { g: "○", c: col("--muted-foreground") } : { g: "…", c: col("--muted-foreground") }
@@ -285,18 +297,49 @@ export function renderTrades(ctx: LayerCtx, trades: StrategyTrade[], signals: St
     const tail = res ? ` ${res.g} ${s.outcome === "pending" ? "" : `${(s.outcome_points ?? 0) > 0 ? "+" : ""}${(s.outcome_points ?? 0).toFixed(1)}`}` : ""
     if (skipped) out += label(x + 6, yy + 3, `${s.rule} ${buy ? "▲" : "▼"} skipped: ${s.reason ?? s.status}${tail}`, res && !skipped ? res.c : c, bg, "start", 9)
     else {
-      out += label(x, buy ? yy + 14 : yy - 8, `${s.rule} ${buy ? "▲" : "▼"} ${fmt(s.level)}`, c, bg, "middle", 9)
-      if (res) out += label(x, buy ? yy + 25 : yy - 19, tail.trim(), res.c, bg, "middle", 10)
+      // the entry point label sits on the far side from the trade's result box
+      const ly = tr ? (buy ? yy - 9 : yy + 16) : buy ? yy + 14 : yy - 8
+      out += label(x + (tr ? 6 : 0), ly, tr ? `${s.rule} ${buy ? "▲" : "▼"} in ${fmt(tr.entry_price)}` : `${s.rule} ${buy ? "▲" : "▼"} ${fmt(s.level)}`, c, bg, tr ? "start" : "middle", 9)
+      if (res) out += label(x + (tr ? 6 : 0), tr ? (buy ? ly - 11 : ly + 12) : buy ? yy + 25 : yy - 19, tail.trim(), res.c, bg, tr ? "start" : "middle", 10)
     }
     // where the prediction was settled
     if (res && s.resolved_chart && (s.outcome === "right" || s.outcome === "wrong")) {
       const rx = toX(s.resolved_chart)
-      const ry = toY(s.outcome === "right" ? (s.target ?? s.close) : s.stop)
+      const ry = toY(s.outcome === "right" ? (s.take ?? s.target ?? s.close) : s.stop)
       if (rx != null && ry != null && rx >= 0 && rx <= w) {
-        out += `<line x1="${x}" y1="${y}" x2="${rx}" y2="${ry}" stroke="${res.c}" stroke-width="1" stroke-dasharray="2 3" stroke-opacity="${skipped ? 0.5 : 0.9}"/>`
+        out += `<line x1="${x}" y1="${yy}" x2="${rx}" y2="${ry}" stroke="${res.c}" stroke-width="1" stroke-dasharray="2 3" stroke-opacity="${skipped ? 0.5 : 0.9}"/>`
         out += label(rx, ry + (s.outcome === "right" === buy ? -5 : 12), res.g, res.c, bg, "middle", 11)
       }
     }
   }
+  return out
+}
+
+/** Why the entry was taken: the trigger candle boxed, the level it crossed and the band its close had to clear,
+ *  and an arrow to the next candle's open where the MARKET order filled. */
+function entryReason(ctx: LayerCtx, s: StrategySignal, t: StrategyTrade, xe: number, ye: number, half: number, spacing: number, c: string, bg: string) {
+  const { bars, toX, toY } = ctx
+  // the trigger candle's length (1m, 5m ...): from its start to its close, in the chart's own clock
+  const len = Math.max(60, (Date.parse(s.closed_at) - Date.parse(s.time)) / 1000)
+  const cs = bars.filter((b) => b.time >= s.time_chart && b.time + spacing <= s.time_chart + Math.max(len, spacing))
+  if (!cs.length) return ""
+  const hi = Math.max(...cs.map((b) => b.high)), lo = Math.min(...cs.map((b) => b.low))
+  const xa = toX(cs[0].time), xb = toX(cs[cs.length - 1].time)
+  const yh = toY(hi), yl = toY(lo), yL = toY(s.level), yc = toY(s.close)
+  if (xa == null || xb == null || yh == null || yl == null || yL == null || yc == null) return ""
+  const buy = s.side === "BUY"
+  let out = ""
+  // the trigger candle
+  out += `<rect x="${xa - half - 3}" y="${yh - 3}" width="${xb - xa + 2 * half + 6}" height="${yl - yh + 6}" rx="3" fill="none" stroke="${c}" stroke-width="1.25" stroke-dasharray="3 2"/>`
+  // the level it crossed, and how far its close got past it
+  out += `<line x1="${xa - half - 10}" x2="${xe}" y1="${yL}" y2="${yL}" stroke="${c}" stroke-width="1.5" stroke-opacity="0.8"/>`
+  const xr = xb + half + 4
+  out += `<line x1="${xr}" x2="${xr}" y1="${yL}" y2="${yc}" stroke="${c}" stroke-width="2"/>`
+  out += `<line x1="${xr - 3}" x2="${xr + 3}" y1="${yc}" y2="${yc}" stroke="${c}" stroke-width="2"/>`
+  // close -> next open: where the order filled
+  if (xe > xr + 4) out += `<line x1="${xr + 2}" y1="${yc}" x2="${xe - 5}" y2="${ye}" stroke="${c}" stroke-width="1" stroke-dasharray="2 2"/>`
+  const why = s.why ?? `closed past ${fmt(s.level)}`
+  const ly = buy ? yh - 8 : yl + 15
+  out += label(xa - half - 4, ly, `${s.rule} · ${why} → ${buy ? "buy" : "sell"} next open`, c, bg, "end", 9)
   return out
 }

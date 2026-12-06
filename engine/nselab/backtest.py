@@ -223,7 +223,7 @@ class Backtest:
                     eq_ts.append(row.ts)
                     eq_val.append(b.equity())
                 last = g["ts"].iloc[-1] + pd.Timedelta(minutes=1)
-                if b.net_qty(sym):
+                if b.has_open(sym):
                     b.square_off(sym, last, reason="end of data")
                 for o in list(b.orders.values()):
                     if o.symbol == sym and o.status in ("OPEN", "TRIGGER PENDING"):

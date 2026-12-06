@@ -163,7 +163,10 @@ class SimBroker:
         self.positions: dict[tuple[str, str], Position] = {}
         self.fills: list[Fill] = []
         self.trades: list[Trade] = []
-        self.open_trades: dict[tuple[str, str], Trade] = {}
+        # (symbol, product) -> the net round trip; (symbol, product, leg) -> one of several parallel trades.
+        # Positions stay netted per instrument, as on Kite; a leg is only our own bookkeeping, carried on
+        # each order as meta["leg"], so every parallel trade keeps its own entry, exits and P&L.
+        self.open_trades: dict[tuple, Trade] = {}
         self.charges = Charges()
         self.realized = 0.0
         self.now: pd.Timestamp = pd.Timestamp("1970-01-01")
@@ -215,6 +218,10 @@ class SimBroker:
             self.positions[key] = Position(symbol, product, ltp=self.ltp.get(symbol, 0.0),
                                            mult=self.ins(symbol).point_value)
         return self.positions[key]
+
+    def has_open(self, symbol: str) -> bool:
+        """A net position, or parallel trades that net to zero (a long and a short)."""
+        return bool(self.net_qty(symbol)) or any(t.symbol == symbol for t in self.open_trades.values())
 
     def net_qty(self, symbol: str) -> int:
         return sum(p.qty for (s, _), p in self.positions.items() if s == symbol)
@@ -387,6 +394,21 @@ class SimBroker:
             p.sell_qty += f.qty
             p.sell_value += f.qty * f.price
         p.charges += f.charges.total
+        leg = o.meta.get("leg")
+        if leg is not None:
+            self._apply_net(p, o, f, signed)
+            self._book_leg(o, f, (o.symbol, o.product, leg))
+            return
+        if p.qty and (p.qty > 0) != (signed > 0) and any(len(k) == 3 and k[:2] == (o.symbol, o.product) for k in self.open_trades):
+            # a manual / square-off order against parallel trades: close them all at this price when flat
+            self._apply_net(p, o, f, signed)
+            if p.qty == 0:
+                for k in [k for k in self.open_trades if len(k) == 3 and k[:2] == (o.symbol, o.product)]:
+                    t = self.open_trades[k]
+                    self._book_leg(o, Fill(f.order_id, f.symbol, "SELL" if t.direction == "LONG" else "BUY",
+                                           t.qty - t._exit_qty, f.price, f.ts, f.charges, f.tag), k,
+                                   charge_share=(t.qty - t._exit_qty) / f.qty)
+            return
         key = (o.symbol, o.product)
         remaining = signed
         # closing part
@@ -439,6 +461,86 @@ class SimBroker:
         p.ltp = f.price
         self.ltp[o.symbol] = self.ltp.get(o.symbol, f.price)
 
+    def _apply_net(self, p: Position, o: Order, f: Fill, signed: int) -> None:
+        """Net position and realised P&L only (no round-trip bookkeeping)."""
+        remaining = signed
+        if p.qty and (p.qty > 0) != (signed > 0):
+            close_qty = min(abs(p.qty), abs(signed))
+            pnl = (f.price - p.avg_price) * close_qty * (1 if p.qty > 0 else -1) * p.mult
+            if p.option:
+                pnl = max(pnl, -self.ins(o.symbol).premium * close_qty)
+            p.realized += pnl
+            self.realized += pnl
+            p.qty += close_qty if p.qty < 0 else -close_qty
+            remaining = signed + (close_qty if signed < 0 else -close_qty)
+            if p.qty == 0:
+                p.avg_price = 0.0
+                p.option = None
+        if remaining:
+            new_qty = p.qty + remaining
+            p.avg_price = (p.avg_price * abs(p.qty) + f.price * abs(remaining)) / abs(new_qty)
+            p.qty = new_qty
+            if o.meta.get("option"):
+                p.option = o.meta["option"]
+        p.ltp = f.price
+        self.ltp[o.symbol] = self.ltp.get(o.symbol, f.price)
+
+    def _book_leg(self, o: Order, f: Fill, key: tuple, charge_share: float = 1.0) -> None:
+        """One parallel trade: opened by its entry order, closed by orders carrying the same leg."""
+        ins = self.ins(o.symbol)
+        t = self.open_trades.get(key)
+        ch = f.charges.total * charge_share
+        if t is None or (f.side == "BUY") == (t.direction == "LONG"):
+            if t is None:
+                t = Trade(o.symbol, "LONG" if f.side == "BUY" else "SHORT", 0, f.ts, f.price,
+                          entry_tag=o.tag, meta=dict(o.meta.get("trade_meta", {})))
+                t.meta["leg"] = key[2]
+                if o.meta.get("option"):
+                    t.meta.update(option=o.meta["option"], premium_in=o.meta["premium"])
+                self.open_trades[key] = t
+            t._entry_val += f.qty * f.price
+            t._entry_qty += f.qty
+            t.qty = t._entry_qty
+            t.entry_price = t._entry_val / t._entry_qty
+            t.charges += ch
+            return
+        d = 1 if t.direction == "LONG" else -1
+        q = min(f.qty, t.qty - t._exit_qty)
+        pnl = (f.price - t.entry_price) * q * d * ins.point_value
+        if t.meta.get("option"):
+            pnl = max(pnl, -ins.premium * q)
+            t.meta["premium_out"] = round_tick(ins.option_premium(t.entry_price, f.price, d > 0))
+        t._exit_val += q * f.price
+        t._exit_qty += q
+        t.gross += pnl
+        t.charges += ch
+        if t._exit_qty >= t.qty:
+            t.exit_ts, t.exit_price = f.ts, t._exit_val / t._exit_qty
+            t.exit_reason = o.tag if o.tag != "manual" else "manual exit"
+            self.trades.append(t)
+            del self.open_trades[key]
+            self._emit("trade", t.as_dict())
+
+    def close_leg(self, symbol: str, product: str, leg, ts: pd.Timestamp, price: float | None = None,
+                  reason: str = "exit") -> Fill | None:
+        """Close one parallel trade at once at `price` (default LTP) +/- slippage."""
+        t = self.open_trades.get((symbol, product, leg))
+        if t is None:
+            return None
+        for o in list(self.orders.values()):
+            if o.symbol == symbol and o.status in ACTIVE and o.meta.get("leg") == leg:
+                self.cancel_order(o.id, reason)
+        side = "SELL" if t.direction == "LONG" else "BUY"
+        px = price if price is not None else self.ltp.get(symbol, t.entry_price)
+        saved = self.now
+        self.now = ts
+        o = Order(f"{next(self._ids):06d}", symbol, side, t.qty - t._exit_qty, "MARKET", product, None, None, ts,
+                  tag=reason, updated_at=ts, meta={"leg": leg})
+        self.orders[o.id] = o
+        f = self._fill(o, round_tick(self._slip(side, px)), ts)
+        self.now = saved
+        return f
+
     def mark(self, symbol: str, price: float) -> None:
         self.ltp[symbol] = price
         for (s, _), p in self.positions.items():
@@ -452,6 +554,10 @@ class SimBroker:
         for o in list(self.orders.values()):
             if o.status in ACTIVE and (symbol is None or o.symbol == symbol) and o.product in products:
                 self.cancel_order(o.id, reason)
+        for k in [k for k in self.open_trades if len(k) == 3 and (symbol is None or k[0] == symbol) and k[1] in products]:
+            f = self.close_leg(k[0], k[1], k[2], ts, price if (price is not None and k[0] == symbol) else None, reason)
+            if f:
+                out.append(f)
         for (s, prod), p in list(self.positions.items()):
             if p.qty and (symbol is None or s == symbol) and prod in products:
                 side = "SELL" if p.qty > 0 else "BUY"

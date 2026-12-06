@@ -59,7 +59,7 @@ export function PresetSelect({ id, className }: { id?: string; className?: strin
 export function presetSummary(p: Pick<Preset, "trade" | "opening">) {
   const t = p.trade
   const parts: string[] = []
-  if (t.e1) parts.push(`E1 · stop ${t.stop === "points" ? `${t.stopPts} pts, wait ${t.waitCandles}` : t.stop === "level_band" ? "band" : "opposite level"}`)
+  if (t.e1) parts.push(`E1 · stop ${t.stop === "signal_close" ? `close ± ${t.stopOffset} (${t.stopOn})` : t.stop === "signal_candle" ? `candle low/high${t.stopMax ? ` (max ${t.stopMax})` : ""}` : t.stop === "points" ? `${t.stopPts} pts, wait ${t.waitCandles}` : t.stop === "level_band" ? "band" : "opposite level"}`)
   if (t.va) {
     const v = [t.vaReject && "V1 V2", t.vaAccept && "V3", t.vaFailed && "V4"].filter(Boolean).join(" ")
     parts.push(`Value area ${v || "(no rules)"} · ${t.vaTarget === "poc" ? "POC target" : "level target"}`)

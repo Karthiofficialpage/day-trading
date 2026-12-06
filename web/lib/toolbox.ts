@@ -35,11 +35,19 @@ export type ToolboxSettings = {
     zones: boolean // target / stop zones for each trade
     skipped: boolean // signals the rule stack skipped, with the reason
     outcomes: boolean // right / wrong mark on each prediction
-    cross: "open" | "prev_close" | "wick"
+    cross: "open_or_move" | "move" | "open" | "prev_close" | "wick"
+    parallel: boolean // another trade may open while one is running
+    maxOpen: number // parallel trades at once (0 = no limit)
     timeframe: number
     direction: "both" | "long" | "short"
     target: "next_level" | "none"
-    stop: "opposite_level" | "level_band" | "points"
+    stop: "signal_close" | "signal_candle" | "opposite_level" | "level_band" | "points"
+    stopOn: "touch" | "close" // out when price touches the stop (SL-M) or when a candle closes past it
+    stopMax: number // trigger-candle stop: at most this many points from the entry (0 = no cap)
+    stopOffset: number // signal-close stop: this many points past the close
+    targetGap: number // take profit this many points before the target level
+    nearTarget: boolean // E1: skip when the close is already inside the target level's band
+    reasons: boolean // why each entry was taken, drawn on its trigger candle
     stopPts: number // points from the entry price
     waitCandles: number // candles to wait before the points stop counts
     check: "past_stop" | "not_in_profit" // at the last waiting candle's close, exit if...
@@ -92,8 +100,8 @@ export type ToolboxSettings = {
 export const DEFAULTS: ToolboxSettings = {
   opening: { enabled: true, combo: true, startLine: true, doji: true, levels: true, step: 50, band: true, bandPts: 15, moves: true, allDays: false, labels: true, bandLabels: false },
   trade: {
-    e1: true, zones: true, skipped: false, outcomes: true, cross: "open", timeframe: 1, direction: "both", target: "next_level",
-    stop: "opposite_level", stopPts: 15, waitCandles: 5, check: "past_stop", hardStop: "opposite_level", targetFill: "touch",
+    e1: true, zones: true, skipped: false, outcomes: true, cross: "open", parallel: true, maxOpen: 2, timeframe: 1, direction: "both", target: "next_level",
+    stop: "signal_candle", stopOn: "touch", stopOffset: 10, stopMax: 0, targetGap: 2, nearTarget: true, reasons: true, stopPts: 15, waitCandles: 5, check: "past_stop", hardStop: "opposite_level", targetFill: "touch",
     paths: true, stopOrder: "SL-M", fill: "next_open", lots: 1, size: "fixed", maxTrades: 3, dayLimit: false, nextClose: true, noRoom: true,
     onOpposite: "ignore", entryUntil: "15:00",
     va: false, vaLines: true, vaBars: true, vaReject: true, vaAccept: false, vaFailed: true, vaMode: "prev_day", vaTarget: "poc",
@@ -119,10 +127,20 @@ function load() {
   try {
     const s = JSON.parse(localStorage.getItem(KEY) || "{}")
     const oldStudies = JSON.parse(localStorage.getItem("nselab.studies") || "{}") // before the toolbox existed
+    // one-time moves of saved rules onto new defaults; v2 (5 Dec 2026): E1 back to body crosses only
+    const ver = Number(localStorage.getItem(`${KEY}.v`) || 0)
+    if (ver < 2 && s.trade) s.trade = { ...s.trade, parallel: s.trade.parallel ?? true, cross: "open" }
+    localStorage.setItem(`${KEY}.v`, "2")
     settings = {
       opening: { ...DEFAULTS.opening, ...s.opening },
       chart: { ...DEFAULTS.chart, ...oldStudies, ...s.chart },
-      trade: { ...DEFAULTS.trade, ...s.trade },
+      // before 2026-12-05 there was no stopMax: move saved rules onto the user's trigger-candle stop once
+      trade: { ...DEFAULTS.trade, ...s.trade, ...(s.trade && s.trade.stopMax === undefined ? { stop: "signal_candle" } : {}),
+        // before parallel trades existed E1 read only body crosses: move saved rules onto real moves once
+        ...(s.trade && s.trade.parallel === undefined ? { cross: "open_or_move" } : {}),
+        // before stopOffset existed: move saved rules onto the best stop of the 2026 backtest once
+        // (the deciding candle's low / high, on touch, no cap)
+        ...(s.trade && s.trade.stopOffset === undefined ? { stop: "signal_candle", stopOn: "touch", stopMax: 0 } : {}) },
     }
   } catch {}
 }
@@ -167,9 +185,9 @@ export function engineRules(s: ToolboxSettings) {
   const t = s.trade
   return {
     step: s.opening.step, band: s.opening.bandPts, entry_e1: t.e1, cross: t.cross, timeframe: t.timeframe,
-    direction: t.direction, target: t.target, stop: t.stop, stop_pts: t.stopPts,
+    direction: t.direction, target: t.target, stop: t.stop, stop_on: t.stopOn, stop_offset: t.stopOffset, stop_pts: t.stopPts, stop_max: t.stopMax, target_gap: t.targetGap, near_target: t.nearTarget,
     wait_candles: t.stop === "points" ? t.waitCandles : 0, check: t.check, hard_stop: t.hardStop, target_fill: t.targetFill, stop_order: t.stopOrder, fill: t.fill, lots: t.lots, size: t.size,
-    max_trades: t.dayLimit ? t.maxTrades : 0, next_close_exit: t.nextClose, no_room: t.noRoom, on_opposite: t.onOpposite, entry_until: t.entryUntil,
+    max_trades: t.dayLimit ? t.maxTrades : 0, next_close_exit: t.nextClose, no_room: t.noRoom, on_opposite: t.onOpposite, parallel: t.parallel, max_open: t.maxOpen, entry_until: t.entryUntil,
     entry_va: t.va, va_reject: t.vaReject, va_accept: t.vaAccept, va_failed: t.vaFailed, va_profile: t.vaMode, va_target: t.vaTarget,
     va_timeframe: t.vaTimeframe, va_hold: t.vaHold, va_stop_buffer: t.vaStopBuffer, va_bucket: t.vaBucket, va_pct: t.vaPct,
   }
@@ -177,7 +195,7 @@ export function engineRules(s: ToolboxSettings) {
 
 export type StrategySignal = {
   time: string; time_chart: number; closed_at: string; side: "BUY" | "SELL"; level: number; target: number | null; stop: number
-  close: number; why?: string; va?: { poc: number; vah: number; val: number }; status: "entered" | "skipped" | "rejected" | "exit only"; reason?: string; rule: string
+  close: number; why?: string; take?: number | null; candle_stop?: number; va?: { poc: number; vah: number; val: number }; status: "entered" | "skipped" | "rejected" | "exit only"; reason?: string; rule: string
   outcome?: "right" | "wrong" | "open" | "pending"; outcome_points?: number; mfe?: number; mae?: number
   minutes?: number | null; resolved_at?: string | null; resolved_chart?: number | null
 }
@@ -201,7 +219,7 @@ export type StrategyTrade = {
   direction: "LONG" | "SHORT"; qty: number; entry_ts: string; entry_chart: number; entry_price: number
   exit_ts: string | null; exit_chart: number | null; exit_price: number; exit_reason: string; points: number
   gross: number; charges: number; net: number; level: number; target: number | null; stop: number; signal_close: number
-  signal_ts?: string; signal_chart?: number | null; hard_stop?: number | null; rule?: string
+  signal_ts?: string; signal_chart?: number | null; hard_stop?: number | null; rule?: string; take?: number | null
 }
 
 // the trade picked on the chart or in the Signals tab (by entry time)

@@ -127,8 +127,10 @@ function RuleSettings({ disabled }: { disabled: boolean }) {
               <FieldSeparator />
               <FieldSet>
                 <FieldLegend>Entry · E1</FieldLegend>
-                <Choice id="rs-cross" label="The candle must cross the level" value={t.cross} onChange={tr("cross")} items={[
-                  ["open", "Open on the other side (body crosses)"], ["prev_close", "Previous close on the other side"], ["wick", "Wick on the other side"]]} />
+                <Choice id="rs-cross" label="The candle must cross the level" value={t.cross} onChange={tr("cross")}
+                  help={t.cross === "open_or_move" || t.cross === "move" ? `A real move: the close leaves a level's ±${o.bandPts} band on the far side from the last real close, even if an earlier candle did the crossing (the ▲/▼ marks).` : undefined}
+                  items={[
+                  ["open_or_move", "Body crosses, or a real move"], ["move", "A real move (▲/▼) only"], ["open", "Open on the other side (body crosses)"], ["prev_close", "Previous close on the other side"], ["wick", "Wick on the other side"]]} />
                 <div className="grid grid-cols-2 gap-3">
                   <Choice id="rs-tf" label="Candle" value={String(t.timeframe)} onChange={(v) => tr("timeframe")(Number(v))} items={[["1", "1 min"], ["3", "3 min"], ["5", "5 min"], ["15", "15 min"]]} />
                   <Choice id="rs-dir" label="Direction" value={t.direction} onChange={tr("direction")} items={[["both", "Up and down"], ["long", "Up only"], ["short", "Down only"]]} />
@@ -159,8 +161,20 @@ function RuleSettings({ disabled }: { disabled: boolean }) {
                   <Choice id="rs-tgt" label="Target" value={t.target} onChange={tr("target")} items={[["next_level", "Next level"], ["none", "None"]]} />
                   <Choice id="rs-tfill" label="Target counts when" value={t.targetFill} onChange={tr("targetFill")} items={[["touch", "A wick touches it"], ["close", "A candle closes at it"]]} />
                 </div>
-                <Choice id="rs-stop" label="Stop loss" value={t.stop} onChange={tr("stop")} items={[
-                  ["opposite_level", "Opposite level (−1 level)"], ["level_band", "Crossed level's band"], ["points", "Points from entry, with a wait"]]} />
+                <div className="grid grid-cols-2 gap-3">
+                  <Num id="rs-tgap" label="Take profit before target" value={t.targetGap} min={0} max={25} onChange={tr("targetGap")} />
+                  {t.stop === "signal_close" && <Num id="rs-soff" label="Stop past the close (pts)" value={t.stopOffset} min={0} max={100} onChange={tr("stopOffset")} />}
+                  {t.stop === "signal_candle" && <Num id="rs-smax" label="Stop at most (pts, 0 = no cap)" value={t.stopMax} min={0} max={200} onChange={tr("stopMax")} />}
+                </div>
+                <Choice id="rs-stop" label="Stop loss" value={t.stop} onChange={tr("stop")}
+                  help={t.stop === "signal_close" ? `The stop is ${t.stopOffset} points past the signal candle's close: below it for a buy, above it for a sell.` : t.stop === "signal_candle" ? `SL-M at the low (buy) or high (sell) of the candle that decided the entry, placed with the entry${t.stopMax ? `; never further than ${t.stopMax} points from the fill` : ""}. Best of the stops in the 2026 backtest.` : undefined}
+                  items={[
+                  ["signal_candle", "Deciding candle's low / high"], ["signal_close", "Signal candle's close ± points"], ["opposite_level", "Opposite level (−1 level)"], ["level_band", "Crossed level's band"], ["points", "Points from entry, with a wait"]]} />
+                {t.stop !== "points" && (
+                  <Choice id="rs-stopon" label="Stop counts when" value={t.stopOn} onChange={tr("stopOn")}
+                    help={t.stopOn === "touch" ? "An SL-M rests with the broker: out at the stop price as soon as price trades into it." : "Out at market after a candle closes past the stop. Signal results use that close."}
+                    items={[["touch", "Price touches it (SL-M in the API)"], ["close", "A candle closes past it"]]} />
+                )}
                 {t.stop === "points" && (
                   <>
                     <div className="grid grid-cols-2 gap-3">
@@ -174,6 +188,10 @@ function RuleSettings({ disabled }: { disabled: boolean }) {
                       items={[["opposite_level", "Opposite level"], ["none", "None"]]} />
                   </>
                 )}
+                <Field orientation="horizontal">
+                  <FieldLabel htmlFor="rs-near" className="font-normal">Skip if the close is already inside the target level&apos;s ±{o.bandPts} zone</FieldLabel>
+                  <Switch id="rs-near" checked={t.nearTarget} onCheckedChange={tr("nearTarget")} />
+                </Field>
                 <Field orientation="horizontal">
                   <FieldLabel htmlFor="rs-next" className="font-normal">Exit if the next candle closes against the signal close</FieldLabel>
                   <Switch id="rs-next" checked={t.nextClose} onCheckedChange={tr("nextClose")} />
@@ -197,8 +215,13 @@ function RuleSettings({ disabled }: { disabled: boolean }) {
                   <FieldLabel htmlFor="rs-daylimit" className="font-normal">Day limit (G4): cap trades per day</FieldLabel>
                   <Switch id="rs-daylimit" checked={t.dayLimit} onCheckedChange={tr("dayLimit")} />
                 </Field>
-                <Choice id="rs-opp" label="Opposite signal while in a trade" value={t.onOpposite} onChange={tr("onOpposite")}
-                  items={[["ignore", "Ignore it"], ["exit", "Exit the trade"], ["reverse", "Exit and reverse"]]} />
+                <Field orientation="horizontal">
+                  <FieldLabel htmlFor="rs-par" className="font-normal">Parallel trades: a new signal opens another trade while one runs</FieldLabel>
+                  <Switch id="rs-par" checked={t.parallel} onCheckedChange={tr("parallel")} />
+                </Field>
+                {t.parallel && <Num id="rs-maxopen" label="Open at once (0 = no limit)" value={t.maxOpen} min={0} max={10} onChange={tr("maxOpen")} />}
+                {!t.parallel && <Choice id="rs-opp" label="Opposite signal while in a trade" value={t.onOpposite} onChange={tr("onOpposite")}
+                  items={[["ignore", "Ignore it"], ["exit", "Exit the trade"], ["reverse", "Exit and reverse"]]} />}
                 <Choice id="rs-until" label="No new entries after" value={t.entryUntil} onChange={tr("entryUntil")}
                   items={[["14:30", "14:30"], ["15:00", "15:00"], ["15:15", "15:15"]]} />
                 <Field orientation="horizontal">
@@ -290,10 +313,13 @@ export function LayersBar() {
       <Separator className="my-1 w-6" />
       <Group title="Trade" />
       <Layer icon={LogIn} label="E1 entries" hint="15-point close past a level: green closes 15+ above a crossed level (up), red 15+ below (down)." on={t.e1} onChange={trade("e1")} disabled={off}
-        options={[{ label: "Show skipped signals and why", on: t.skipped, onChange: trade("skipped"), disabled: off }]} />
+        options={[
+          { label: "Why each entry was taken", on: t.reasons, onChange: trade("reasons"), disabled: off },
+          { label: "Show skipped signals and why", on: t.skipped, onChange: trade("skipped"), disabled: off },
+        ]} />
       <Layer icon={CheckCheck} label="Prediction results" hint="✓ target reached first, ✗ stop first, ○ neither by 15:20, … still running. A dotted line joins each signal to where it was settled. Full list in the Signals tab." on={t.outcomes} onChange={trade("outcomes")} disabled={off} />
       <Layer icon={Route} label="Trade path" hint="Each trade numbered (#1, #2 … per day): the dashed line is the plan (entry to target), the solid line is what the market actually did until the exit, green or red by result." on={t.paths} onChange={trade("paths")} disabled={off} />
-      <Layer icon={CircleDot} label="Target & stop zones" hint="Green to the target (next level), red to the stop (opposite level), with points per trade." on={t.zones} onChange={trade("zones")} disabled={off} />
+      <Layer icon={CircleDot} label="Target & stop zones" hint="Green to the target (next level, with the take-profit line just before it), red to the stop (the trigger candle's low / high by default), with points per trade." on={t.zones} onChange={trade("zones")} disabled={off} />
 
       <Separator className="my-1 w-6" />
       <Group title="Value" />

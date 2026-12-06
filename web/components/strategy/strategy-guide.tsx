@@ -75,7 +75,7 @@ export function StrategyGuide() {
   const [tab, setTab] = React.useState("setup")
   const off = !o.enabled
   const { step, bandPts: band } = o
-  const crossText = t.cross === "open" ? "opened on the other side of it" : t.cross === "wick" ? "had a wick on the other side of it" : "came after a close on the other side of it"
+  const crossText = t.cross === "open" || t.cross === "open_or_move" ? "opened on the other side of it" : t.cross === "wick" ? "had a wick on the other side of it" : "came after a close on the other side of it"
 
   const setup: RuleDef[] = [
     { id: "S1", title: "Opening combo", added: ADDED_SETUP, version: "v1", toggle: { on: o.combo, onChange: op("combo"), disabled: off },
@@ -92,8 +92,8 @@ export function StrategyGuide() {
       body: `Around every level, a range ${band} points above and ${band} below. A close beyond it is a real move past the level; inside it is noise.` },
   ]
   const entry: RuleDef[] = [
-    { id: "E1", title: `${band}-point close past a level`, added: ADDED_E1, version: "v1", toggle: { on: t.e1, onChange: tr("e1"), disabled: off },
-      body: <>Bet <b>down</b> when a red candle closes {band}+ points below a level. Bet <b>up</b> when a green candle closes {band}+ points above a level. The close must cross that line on this candle: the candle {crossText}. If it crossed several levels, the furthest one counts.</> },
+    { id: "E1", title: `${band}-point close past a level`, added: ADDED_E1, version: t.cross === "open_or_move" || t.cross === "move" ? "v2" : "v1", toggle: { on: t.e1, onChange: tr("e1"), disabled: off },
+      body: <>Bet <b>down</b> when a red candle closes {band}+ points below a level. Bet <b>up</b> when a green candle closes {band}+ points above a level. {t.cross === "move" ? <> The level may have been crossed by an earlier candle: the close only has to leave the band on the far side from the last real close (a real move, the ▲/▼ marks).</> : <> The close must cross that line on this candle: the candle {crossText}.{t.cross === "open_or_move" && <> v2 (5 Dec 2026): a real move also counts, when an earlier candle did the crossing and this close is the first to leave the band on the far side (the ▲/▼ marks).</>}</>} If it crossed several levels, the furthest one counts.</> },
   ]
   const ADDED_VA = "5 Dec 2026"
   const vaTgt = t.vaTarget === "poc" ? "the point of control" : `the next ${step}-point level`
@@ -113,8 +113,16 @@ export function StrategyGuide() {
   ]
   const exit: RuleDef[] = [
     { id: "X1", title: "Target: the next level", added: ADDED_E1, version: "v1",
-      body: `Up trade past level L: target L + ${step}. Down trade: L − ${step}. Placed as a LIMIT order as soon as the entry fills.` },
-    { id: "X2", title: "Stop loss: the opposite level", added: ADDED_E1, version: "v1", toggle: { on: t.stop === "opposite_level", onChange: (v) => setToolbox("trade", { stop: v ? "opposite_level" : "points" }), disabled: off },
+      body: `Up trade past level L: target L + ${step}. Down trade: L − ${step}. Placed as a LIMIT order as soon as the entry fills, ${t.targetGap ? `${t.targetGap} points before the line (L + ${step - t.targetGap} up), so a wick that nearly reaches it still fills` : "right at the line"}.` },
+    { id: "X10", title: `Stop loss: the signal candle's close ± ${t.stopOffset}`, added: "5 Dec 2026", version: "v2",
+      toggle: { on: t.stop === "signal_close", onChange: (v) => setToolbox("trade", { stop: v ? "signal_close" : "signal_candle" }), disabled: off },
+      body: t.stopOn === "touch"
+        ? `The stop is ${t.stopOffset} points past the close of the candle that gave the signal: below it for a buy, above it for a sell. It rests with the broker as an SL-M, so we are out at about that price the moment price trades there. Signal results are graded the same way.`
+        : `The stop is ${t.stopOffset} points past the close of the candle that gave the signal. We get out at market after a candle closes past it, and signal results are graded at that close.` },
+    { id: "X9", title: "Stop loss: the deciding candle's low / high", added: "5 Dec 2026", version: "v1",
+      toggle: { on: t.stop === "signal_candle", onChange: (v) => setToolbox("trade", { stop: v ? "signal_candle" : "signal_close" }), disabled: off },
+      body: `A buy's stop is the low of the candle that decided the entry, a sell's its high${t.stopMax ? `, but never more than ${t.stopMax} points from the fill` : ""}. The default: in the 2026 backtest it beat a stop at the close ± 10 and a stop on a candle close, and the 25-point cap lost slightly more. It goes in with the entry as ${t.stopOrder === "SL" ? "an SL order" : "an SL-M order"}, so the broker exits the moment price trades into it. Signal results are graded the same way.` },
+    { id: "X2", title: "Stop loss: the opposite level", added: ADDED_E1, version: "v1", toggle: { on: t.stop === "opposite_level", onChange: (v) => setToolbox("trade", { stop: v ? "opposite_level" : "signal_close" }), disabled: off },
       body: `Up trade past L: stop L − ${step}. Down trade: L + ${step}. Placed at the same time as ${t.stopOrder === "SL" ? "an SL order with a 5-point limit" : "an SL-M order"}.` },
     { id: "X6", title: `Stop loss: ${t.stopPts} points, after a ${t.waitCandles}-candle wait`, added: "5 Dec 2026", version: "v1",
       toggle: { on: t.stop === "points", onChange: (v) => setToolbox("trade", { stop: v ? "points" : "opposite_level" }), disabled: off },
@@ -133,12 +141,17 @@ export function StrategyGuide() {
   const gates: RuleDef[] = [
     { id: "G1", title: "Setup gate", body: "No starting line (doji opening, or the opening candles haven't closed yet): no trades." },
     { id: "G2", title: "Time gate", body: `Entries only from 09:17 until ${t.entryUntil}. Signals outside that window are skipped.` },
-    { id: "G3", title: "One position at a time",
-      body: `A same-direction signal while in a trade is skipped. An opposite signal is ${t.onOpposite === "ignore" ? "ignored" : t.onOpposite === "exit" ? "used to exit the trade" : "used to exit and reverse"}.` },
+    { id: "G3", title: t.parallel ? "Parallel trades" : "One position at a time", added: t.parallel ? "5 Dec 2026" : undefined,
+      toggle: { on: t.parallel, onChange: tr("parallel"), disabled: off },
+      body: t.parallel
+        ? `A new signal opens another trade while one is running, ${t.maxOpen ? `up to ${t.maxOpen} at once` : "with no limit"}. Each has its own target and stop orders, linked only to each other. With options, a CE and a PE can't run together, so an opposite signal is skipped.`
+        : `A same-direction signal while in a trade is skipped. An opposite signal is ${t.onOpposite === "ignore" ? "ignored" : t.onOpposite === "exit" ? "used to exit the trade" : "used to exit and reverse"}.` },
     { id: "G4", title: "Day limit", toggle: { on: t.dayLimit, onChange: tr("dayLimit"), disabled: off },
       body: t.dayLimit ? `At most ${t.maxTrades} entries a day.` : `Off: no limit on entries a day. Switch on to stop after ${t.maxTrades}.` },
     { id: "G5", title: "No room", toggle: { on: t.noRoom, onChange: tr("noRoom"), disabled: off },
       body: "Skip a signal whose close is already at or past its target (or stop): that trade would start finished." },
+    { id: "G6", title: "Not inside the target's zone", added: "5 Dec 2026", toggle: { on: t.nearTarget, onChange: tr("nearTarget"), disabled: off },
+      body: `E1: skip when the signal close is already within ${band} points of the target level (inside its ±${band} band). Up past L, entries only while the close is below L + ${step - band}.` },
   ]
   const execution: RuleDef[] = [
     { id: "K1", title: "Signal on the candle's close",

@@ -11,7 +11,8 @@ class OpeningLines(Strategy):
     name = "Opening lines (E1 + value area)"
     description = ("Starting line from the 09:15/09:16 candles, a level every 50 points with a ±15 noise band. "
                    "E1: enter on a candle that crosses a level and closes 15+ points past it (green up, red down). "
-                   "Target = next level, stop = level on the other side, placed as LIMIT + SL-M after the entry fills.")
+                   "Target = next level (take profit 2 pts before it), stop = the signal candle's low (buy) / high (sell) as an SL-M, "
+                   "placed as LIMIT + SL-M after the entry fills at the next open.")
     default_timeframe = "1m"
     params_spec = [
         Param("entry_e1", True, "E1: 15-point close past a level"),
@@ -27,12 +28,17 @@ class OpeningLines(Strategy):
         Param("va_bucket", 5.0, "Profile row size (points)", 1, 50, 1),
         Param("step", 50.0, "Points between levels", 5, 500, 5),
         Param("band", 15.0, "Noise band (± points)", 0, 200, 1),
-        Param("cross", "open", "Must cross the level via", options=["open", "prev_close", "wick"]),
+        Param("cross", "open", "Must cross the level via", options=["open", "open_or_move", "move", "prev_close", "wick"]),
         Param("timeframe", 1, "Candle minutes the rule reads", 1, 60, 1),
         Param("direction", "both", "Direction", options=["both", "long", "short"]),
         Param("target", "next_level", "Target", options=["next_level", "none"]),
         Param("target_fill", "touch", "Target counts when", options=["touch", "close"]),
-        Param("stop", "opposite_level", "Stop", options=["opposite_level", "level_band", "points"]),
+        Param("stop", "signal_candle", "Stop", options=["signal_candle", "signal_close", "opposite_level", "level_band", "points"]),
+        Param("stop_on", "touch", "Stop counts when", options=["touch", "close"]),
+        Param("stop_offset", 10.0, "Signal-close stop: points past the close", 0, 100, 1),
+        Param("stop_max", 0.0, "Trigger-candle stop: at most this far from the entry (0 = no cap)", 0, 200, 1),
+        Param("target_gap", 2.0, "Take profit this many points before the target", 0, 25, 0.5),
+        Param("near_target", True, "Skip when the close is already inside the target level's band"),
         Param("stop_pts", 15.0, "Stop points from entry (stop = points)", 1, 200, 1),
         Param("wait_candles", 0, "Wait candles before the stop counts (stop = points)", 0, 30, 1),
         Param("check", "past_stop", "At the check, exit if the close is", options=["past_stop", "not_in_profit"]),
