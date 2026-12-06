@@ -2,11 +2,12 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { BookOpenCheck, Dices, Flag, Pencil, Play, Star, Wallet } from "lucide-react"
+import { BookOpenCheck, Dices, Flag, Pencil, Play, Star, Trash2, Wallet } from "lucide-react"
 import { toast } from "sonner"
 
 import { DatePicker } from "@/components/date-picker"
 import { START_TIMES, useDataDays, type Contract } from "@/components/terminal/replay-controls"
+import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -128,11 +129,50 @@ export function PracticeStartCard({ onDone }: { onDone?: () => void }) {
   )
 }
 
+/** Delete a practice day (or discard the running one): its orders and trades go, and its P&L comes back out of cash. */
+export function DeleteDayDialog({ day, onClose, onDone }: {
+  day: { id: number; date: string; trades: number; net: number; running: boolean } | null
+  onClose: () => void
+  onDone?: () => void
+}) {
+  const del = async () => {
+    if (!day) return
+    try {
+      await api(`/practice/days/${day.id}`, { method: "DELETE" })
+      toast.success(day.running ? `Discarded the practice day ${day.date}` : `Deleted the practice day ${day.date}`)
+      onDone?.()
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not delete the day")
+    }
+    onClose()
+  }
+  return (
+    <AlertDialog open={!!day} onOpenChange={(o) => !o && onClose()}>
+      <AlertDialogContent>
+        <AlertDialogHeader>
+          <AlertDialogTitle>{day?.running ? "Discard this practice day?" : `Delete the practice day ${day?.date}?`}</AlertDialogTitle>
+          <AlertDialogDescription>
+            {day?.running
+              ? "The replay stops and nothing from today is kept: its orders, trades and P&L are thrown away and your cash stays as it was before the day."
+              : <>Its {day?.trades} trade{day?.trades === 1 ? "" : "s"}, orders and journal notes are removed, and its {signedInr(day?.net)} is taken back out of your cash, as if you never traded it.</>}{" "}
+            This can&apos;t be undone.
+          </AlertDialogDescription>
+        </AlertDialogHeader>
+        <AlertDialogFooter>
+          <AlertDialogCancel>Keep it</AlertDialogCancel>
+          <AlertDialogAction onClick={del} variant="destructive">{day?.running ? "Discard day" : "Delete day"}</AlertDialogAction>
+        </AlertDialogFooter>
+      </AlertDialogContent>
+    </AlertDialog>
+  )
+}
+
 /** Strip above the chart on a practice day: account cash, live equity, end the day. */
 export function PracticeControls({ leading }: { leading?: React.ReactNode }) {
   const t = useReplay()
   const { data, reload } = usePractice()
   const [confirm, setConfirm] = React.useState(false)
+  const [discard, setDiscard] = React.useState(false)
   const live = t?.practice
   const net = t?.funds.net_pnl ?? 0
   React.useEffect(() => {
@@ -165,11 +205,21 @@ export function PracticeControls({ leading }: { leading?: React.ReactNode }) {
       <div className="ml-auto flex items-center gap-2">
         <Button size="sm" variant="outline" asChild><Link href="/journal"><BookOpenCheck /> Journal</Link></Button>
         {live ? (
-          <Button size="sm" variant="outline" onClick={() => setConfirm(true)}><Flag /> End day</Button>
+          <>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button size="sm" variant="ghost" onClick={() => setDiscard(true)}><Trash2 /> Discard day</Button>
+              </TooltipTrigger>
+              <TooltipContent>Throw this day away: nothing from it is kept</TooltipContent>
+            </Tooltip>
+            <Button size="sm" variant="outline" onClick={() => setConfirm(true)}><Flag /> End day</Button>
+          </>
         ) : t ? (
           <Badge variant="secondary">{t.finished ? "Day settled" : "Not a practice day"}</Badge>
         ) : null}
       </div>
+      <DeleteDayDialog day={discard && live ? { id: live.day_id, date: live.date, trades: t?.trades.length ?? 0, net, running: true } : null}
+        onClose={() => setDiscard(false)} onDone={reload} />
       <Dialog open={confirm} onOpenChange={setConfirm}>
         <DialogContent className="sm:max-w-sm">
           <DialogHeader>

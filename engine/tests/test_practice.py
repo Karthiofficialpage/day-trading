@@ -53,3 +53,21 @@ def test_journal_notes_and_funds():
     assert practice.add_funds(5000)["cash"] == round(cash + 5000, 2)
     st = practice.stats()
     assert st["trades"] >= 1 and st["by_setup"]
+
+
+def test_deleting_a_day_takes_its_pnl_back_out_of_cash():
+    s = _practice_session()
+    cash0 = practice.account()["cash"]
+    day_id = s.practice["day_id"]
+    s.fast_forward("09:30")
+    s.broker.place_order("NIFTY", "BUY", 10)
+    s.fast_forward("11:00")
+    s.broker.place_order("NIFTY", "SELL", 10)
+    s.step()
+    s.close_practice()
+    assert practice.account()["cash"] != cash0
+    practice.delete_day(day_id)
+    assert abs(practice.account()["cash"] - cash0) < 0.01
+    assert practice.trades(day_id) == [] and practice.orders(day_id) == []
+    assert all(d["id"] != day_id for d in practice.days())
+    assert practice.ledger()[0]["kind"] == "day deleted"

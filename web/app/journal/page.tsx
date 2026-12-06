@@ -2,11 +2,11 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { ArrowRight, BookOpenCheck, RotateCcw, Wallet } from "lucide-react"
+import { ArrowRight, BookOpenCheck, RotateCcw, Trash2, Wallet } from "lucide-react"
 import { toast } from "sonner"
 
 import { Kpi, KpiGrid } from "@/components/perf/kpi"
-import { TradeJournalTable, usePractice } from "@/components/practice/practice-panels"
+import { DeleteDayDialog, TradeJournalTable, usePractice } from "@/components/practice/practice-panels"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -70,6 +70,7 @@ export default function JournalPage() {
   const [trades, setTrades] = React.useState<PracticeTrade[]>([])
   const [ledger, setLedger] = React.useState<LedgerRow[]>([])
   const [funds, setFunds] = React.useState(false)
+  const [delDay, setDelDay] = React.useState<{ id: number; date: string; trades: number; net: number; running: boolean } | null>(null)
   const loadAll = React.useCallback(() => {
     reload()
     api<PracticeTrade[]>("/practice/trades").then(setTrades).catch(() => {})
@@ -146,7 +147,7 @@ export default function JournalPage() {
             <Card>
               <CardHeader>
                 <CardTitle>Practice days</CardTitle>
-                <CardDescription>Cash before and after each day. A day settles at 15:30, when you press End day, or when you start another day.</CardDescription>
+                <CardDescription>Cash before and after each day. A day settles at 15:30, when you press End day, or when you start another day. Delete a day you don&apos;t want to keep: its trades go and its P&amp;L comes back out of your cash.</CardDescription>
               </CardHeader>
               <CardContent>
                 <Table className="num">
@@ -154,7 +155,7 @@ export default function JournalPage() {
                     <TableRow>
                       <TableHead>Day</TableHead><TableHead>Contract</TableHead><TableHead className="text-right">Trades</TableHead><TableHead className="text-right">Wins</TableHead>
                       <TableHead className="text-right">Realised</TableHead><TableHead className="text-right">Charges</TableHead><TableHead className="text-right">Net</TableHead>
-                      <TableHead className="text-right">Cash before</TableHead><TableHead className="text-right">Cash after</TableHead><TableHead>Status</TableHead>
+                      <TableHead className="text-right">Cash before</TableHead><TableHead className="text-right">Cash after</TableHead><TableHead>Status</TableHead><TableHead />
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -170,6 +171,12 @@ export default function JournalPage() {
                         <TableCell className="text-right">{inr(d.cash_before)}</TableCell>
                         <TableCell className="text-right">{inr(d.cash_after)}</TableCell>
                         <TableCell>{d.ended_at ? <Badge variant="secondary">Settled</Badge> : <Badge variant="outline" className="text-profit">Running</Badge>}</TableCell>
+                        <TableCell className="text-right">
+                          <Button size="icon-sm" variant="ghost" aria-label={`Delete the practice day ${d.date}`}
+                            onClick={() => setDelDay({ id: d.id, date: d.date, trades: d.trades, net: d.ended_at ? d.net : data?.live?.net_pnl ?? 0, running: !d.ended_at })}>
+                            <Trash2 />
+                          </Button>
+                        </TableCell>
                       </TableRow>
                     ))}
                   </TableBody>
@@ -232,6 +239,7 @@ export default function JournalPage() {
         </Tabs>
       )}
       <FundsDialog open={funds} onClose={() => setFunds(false)} onDone={loadAll} />
+      <DeleteDayDialog day={delDay} onClose={() => setDelDay(null)} onDone={loadAll} />
     </div>
   )
 }

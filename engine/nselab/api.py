@@ -861,6 +861,23 @@ def practice_reset(body: ResetIn):
     return practice.reset(body.capital)
 
 
+@app.delete("/practice/days/{day_id}")
+async def practice_delete_day(day_id: int):
+    """Delete a practice day. The running day is discarded: the replay stops and nothing of it is kept."""
+    from . import practice
+    s = hub.session
+    if s and s.practice and s.practice["day_id"] == day_id:
+        hub.pause()
+        s.practice = None
+        hub.session = None
+        await hub.broadcast({"type": "idle"})
+    try:
+        day = practice.delete_day(day_id)
+    except KeyError:
+        raise HTTPException(404, "no such practice day")
+    return {"deleted": day_id, "date": day["date"], "account": practice.account()}
+
+
 @app.get("/practice/ledger")
 def practice_ledger():
     from . import practice

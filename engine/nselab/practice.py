@@ -153,6 +153,23 @@ def close_day(day_id: int, funds: dict) -> dict:
         return dict(con.execute("SELECT * FROM days WHERE id = ?", (day_id,)).fetchone())
 
 
+def delete_day(day_id: int) -> dict:
+    """Delete a practice day: its orders and trades go, and a settled day's net P&L is taken back out of
+    the cash (a ledger line records it), as if the day had never been traded."""
+    with db() as con:
+        day = con.execute("SELECT * FROM days WHERE id = ?", (day_id,)).fetchone()
+        if day is None:
+            raise KeyError(day_id)
+        if day["ended_at"]:
+            cash = con.execute("SELECT cash FROM account WHERE id = 1").fetchone()["cash"]
+            _set_cash(con, cash - day["net"], "day deleted", -day["net"], f"Deleted practice day {day['date']}")
+        con.execute("DELETE FROM trades WHERE day_id = ?", (day_id,))
+        con.execute("DELETE FROM orders WHERE day_id = ?", (day_id,))
+        con.execute("UPDATE ledger SET day_id = NULL WHERE day_id = ?", (day_id,))
+        con.execute("DELETE FROM days WHERE id = ?", (day_id,))
+        return dict(day)
+
+
 def days() -> list[dict]:
     with db() as con:
         return _rows(con.execute("SELECT * FROM days ORDER BY id DESC"))

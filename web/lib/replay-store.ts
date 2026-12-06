@@ -36,6 +36,10 @@ function connect() {
     try {
       const t = JSON.parse(m.data)
       if (t.type === "tick") applyTick(t)
+      else if (t.type === "idle") {   // the replay was closed (a discarded practice day)
+        state = null
+        emit()
+      }
     } catch {}
   }
   ws.onclose = () => {
