@@ -20,6 +20,12 @@ const make = (id: string, name: string, about: string, trade: Partial<ToolboxSet
 })
 
 export const BUILT_IN: Preset[] = [
+  make("builtin:best2026", "Best 2026 · E1 tuned", "Adopted 5 Dec 2026: max 2 trades a day, close ≤ 20 pts past the level, stop at the opposite level, take profit at the level. 2026 on ATM options: 50% win, +721 pts.", {}),
+  make("builtin:before", "Before tuning · E1", "The rules before the 5 Dec 2026 search: candle stop, take profit 2 pts early, no day limit, no entry cap.", { stop: "signal_candle", targetGap: 2, dayLimit: false, maxTrades: 3, entryMax: 0 }),
+  make("builtin:ftv1", "Finance Trends v1", "Their rules as written: line cross, stop on a close back across the level, one trade at a time.", { cross: "line", stop: "level", stopOn: "close", nextClose: false, nearTarget: false, parallel: false, exitWait: true, dayLimit: false, entryMax: 0, targetGap: 2 }),
+  make("builtin:ftv3", "Finance Trends v3", "v2's 15-20 window plus resistance/support zones (R1-R5).", { cross: "line", stop: "level", stopOn: "close", nextClose: false, nearTarget: false, parallel: false, exitWait: true, dayLimit: false, entryMax: 20, targetGap: 2, srZones: true }),
+  make("builtin:scalp", "Scalp only", "Late opening-range breakout, 15-pt target and stop.", { e1: false, scalp: true }),
+  make("builtin:lb", "Level break only", "Touch, break, corridor candle decides.", { e1: false, lb: true }),
   make("builtin:e1", "E1 only", "15-point close past a level; next level target, opposite level stop.", { e1: true, va: false }),
   make("builtin:va", "Value area · V1 V2 V4", "Rejection wicks and failed breakouts at the value area. No E1, no V3.", { e1: false, va: true, vaAccept: false }),
   make("builtin:e1va", "E1 + value area", "Both entry sets on one position. V3 off.", { e1: true, va: true, vaAccept: false }),

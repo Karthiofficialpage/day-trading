@@ -35,13 +35,13 @@ export type ToolboxSettings = {
     zones: boolean // target / stop zones for each trade
     skipped: boolean // signals the rule stack skipped, with the reason
     outcomes: boolean // right / wrong mark on each prediction
-    cross: "open_or_move" | "move" | "open" | "prev_close" | "wick"
+    cross: "open_or_move" | "move" | "open" | "prev_close" | "wick" | "line"
     parallel: boolean // another trade may open while one is running
     maxOpen: number // parallel trades at once (0 = no limit)
     timeframe: number
     direction: "both" | "long" | "short"
     target: "next_level" | "none"
-    stop: "signal_close" | "signal_candle" | "opposite_level" | "level_band" | "points"
+    stop: "signal_close" | "signal_candle" | "opposite_level" | "level_band" | "points" | "level"
     stopOn: "touch" | "close" // out when price touches the stop (SL-M) or when a candle closes past it
     stopMax: number // trigger-candle stop: at most this many points from the entry (0 = no cap)
     stopOffset: number // signal-close stop: this many points past the close
@@ -52,7 +52,7 @@ export type ToolboxSettings = {
     waitCandles: number // candles to wait before the points stop counts
     check: "past_stop" | "not_in_profit" // at the last waiting candle's close, exit if...
     hardStop: "opposite_level" | "none" // safety stop while waiting
-    targetFill: "touch" | "close" // target hit by a wick, or only by a close
+    targetFill: "touch" | "close" | "band" // target hit by a wick, only by a close, or a close inside its band
     paths: boolean // planned vs actual path for each trade
     stopOrder: "SL-M" | "SL"
     fill: "next_open" | "signal_close"
@@ -64,6 +64,34 @@ export type ToolboxSettings = {
     noRoom: boolean
     onOpposite: "ignore" | "exit" | "reverse"
     entryUntil: string
+    // Finance Trends rules (E2-E11, R1-R5, scalp, level break)
+    entryFrom: string // opening watch: no entries before this time (E4)
+    entryMin: number // E8: close at least this far past the level (0 = the band)
+    entryMax: number // E2/E8: and at most this far (0 = no cap)
+    trend: boolean // E7: with the day (above / below the 09:15 open)
+    fvg: boolean // E5: fair value gap the trade's way
+    failWait: boolean // E6: wait after a stopped trade
+    rearm: boolean // E11: a level that paid waits for a retest
+    confirm: "off" | "same" | "follow" // E10
+    minReward: number // skip when the take profit is closer than this
+    exitWait: boolean // no new entry on the candle that closed a trade
+    srZones: boolean // R1-R5 drawn and used
+    srBlock: boolean // R3
+    srBet: boolean // R4
+    scalp: boolean // SC1-SC5
+    scalpRange: number
+    scalpStart: number
+    scalpTp: number
+    scalpSl: number
+    scalpGuard: "flat" | "same" | "none"
+    lb: boolean // level break B1-B5
+    lbDirection: "color" | "fade" | "break"
+    lbTarget: "level" | "edge" | "points"
+    lbTargetPts: number
+    lbAfter: number
+    lbStop: number
+    lbRangeStop: boolean
+    lbBodyCross: boolean
     // value area (V1-V4)
     va: boolean // value-area entries on (and drawn)
     vaLines: boolean // POC / VAH / VAL lines and the value-area shading
@@ -101,9 +129,13 @@ export const DEFAULTS: ToolboxSettings = {
   opening: { enabled: true, combo: true, startLine: true, doji: true, levels: true, step: 50, band: true, bandPts: 15, moves: true, allDays: false, labels: true, bandLabels: false },
   trade: {
     e1: true, zones: true, skipped: false, outcomes: true, cross: "open", parallel: true, maxOpen: 2, timeframe: 1, direction: "both", target: "next_level",
-    stop: "signal_candle", stopOn: "touch", stopOffset: 10, stopMax: 0, targetGap: 2, nearTarget: true, reasons: true, stopPts: 15, waitCandles: 5, check: "past_stop", hardStop: "opposite_level", targetFill: "touch",
-    paths: true, stopOrder: "SL-M", fill: "next_open", lots: 1, size: "fixed", maxTrades: 3, dayLimit: false, nextClose: true, noRoom: true,
+    stop: "opposite_level", stopOn: "touch", stopOffset: 10, stopMax: 0, targetGap: 0, nearTarget: true, reasons: true, stopPts: 15, waitCandles: 5, check: "past_stop", hardStop: "opposite_level", targetFill: "touch",
+    paths: true, stopOrder: "SL-M", fill: "next_open", lots: 1, size: "fixed", maxTrades: 2, dayLimit: true, nextClose: true, noRoom: true,
     onOpposite: "ignore", entryUntil: "15:00",
+    entryFrom: "09:17", entryMin: 0, entryMax: 20, trend: false, fvg: false, failWait: false, rearm: false, confirm: "off", minReward: 0, exitWait: false,
+    srZones: false, srBlock: true, srBet: true,
+    scalp: false, scalpRange: 15, scalpStart: 60, scalpTp: 15, scalpSl: 15, scalpGuard: "flat",
+    lb: false, lbDirection: "color", lbTarget: "level", lbTargetPts: 20, lbAfter: 5, lbStop: 0, lbRangeStop: false, lbBodyCross: true,
     va: false, vaLines: true, vaBars: true, vaReject: true, vaAccept: false, vaFailed: true, vaMode: "prev_day", vaTarget: "poc",
     vaTimeframe: 5, vaHold: 2, vaStopBuffer: 2, vaBucket: 5, vaPct: 70,
   },
@@ -130,7 +162,9 @@ function load() {
     // one-time moves of saved rules onto new defaults; v2 (5 Dec 2026): E1 back to body crosses only
     const ver = Number(localStorage.getItem(`${KEY}.v`) || 0)
     if (ver < 2 && s.trade) s.trade = { ...s.trade, parallel: s.trade.parallel ?? true, cross: "open" }
-    localStorage.setItem(`${KEY}.v`, "2")
+    // v3 (5 Dec 2026): the best combo of the 2026 options search becomes the default
+    if (ver < 3 && s.trade) s.trade = { ...s.trade, stop: "opposite_level", stopMax: 0, targetGap: 0, maxTrades: 2, dayLimit: true, entryMax: 20 }
+    localStorage.setItem(`${KEY}.v`, "3")
     settings = {
       opening: { ...DEFAULTS.opening, ...s.opening },
       chart: { ...DEFAULTS.chart, ...oldStudies, ...s.chart },
@@ -190,6 +224,11 @@ export function engineRules(s: ToolboxSettings) {
     max_trades: t.dayLimit ? t.maxTrades : 0, next_close_exit: t.nextClose, no_room: t.noRoom, on_opposite: t.onOpposite, parallel: t.parallel, max_open: t.maxOpen, entry_until: t.entryUntil,
     entry_va: t.va, va_reject: t.vaReject, va_accept: t.vaAccept, va_failed: t.vaFailed, va_profile: t.vaMode, va_target: t.vaTarget,
     va_timeframe: t.vaTimeframe, va_hold: t.vaHold, va_stop_buffer: t.vaStopBuffer, va_bucket: t.vaBucket, va_pct: t.vaPct,
+    entry_from: t.entryFrom, entry_min: t.entryMin, entry_max: t.entryMax, trend: t.trend, fvg: t.fvg, fail_wait: t.failWait, rearm: t.rearm,
+    confirm: t.confirm, min_reward: t.minReward, exit_wait: t.exitWait, sr_zones: t.srZones, sr_block: t.srBlock, sr_bet: t.srBet,
+    entry_scalp: t.scalp, scalp_range: t.scalpRange, scalp_start: t.scalpStart, scalp_tp: t.scalpTp, scalp_sl: t.scalpSl, scalp_guard: t.scalpGuard,
+    entry_lb: t.lb, lb_direction: t.lbDirection, lb_target: t.lbTarget, lb_target_pts: t.lbTargetPts, lb_after: t.lbAfter, lb_stop: t.lbStop,
+    lb_range_stop: t.lbRangeStop, lb_body_cross: t.lbBodyCross,
   }
 }
 
@@ -202,7 +241,14 @@ export type StrategySignal = {
 export type PredictionBlock = { right: number; wrong: number; open: number; pending: number; total: number; accuracy: number | null; points: number; avg_mfe: number | null; avg_mae: number | null }
 export type StrategyPlan = {
   signals: StrategySignal[]; trades: StrategyTrade[]
+  sr_zones?: SrZone[]
   predictions?: { all: PredictionBlock; entered: PredictionBlock; skipped: PredictionBlock }
+}
+
+export type SrZone = {
+  kind: "resistance" | "support"; top: number; bottom: number; level: number; end: "open" | "third" | "broken"
+  start: string; until: string; start_chart: number; until_chart: number
+  occurrences: { time: string; time_chart: number; price: number; n: number }[]
 }
 
 let plan: StrategyPlan = { signals: [], trades: [] }

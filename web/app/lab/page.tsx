@@ -58,7 +58,7 @@ function Lab() {
   const [f, setF] = React.useState<LabForm>({
     symbols: ["NIFTY"], strategy: "orb", params: {}, timeframe: "5m",
     start: "2026-01-01", end: isoDate(new Date()), sessions: DEFAULT_SESSIONS, capital: 500000,
-    sizing: "fixed_qty", sizing_value: 1, product: "MIS", slippage_pct: 0.01, flat_at_session_end: true, name: "", contract: "FUT",
+    sizing: "fixed_qty", sizing_value: 1, product: "MIS", slippage_pct: 0.01, flat_at_session_end: true, name: "", contract: "OPT",
   })
   const set = <K extends keyof LabForm>(k: K, v: LabForm[K]) => setF((x) => ({ ...x, [k]: v }))
 
@@ -179,9 +179,9 @@ function Lab() {
               <Select value={f.contract} onValueChange={(v) => setF((x) => ({ ...x, contract: v as LabForm["contract"] }))}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="FUT">Futures · lot 65</SelectItem>
+                  <SelectItem value="OPT">ATM options · 65 qty</SelectItem>
                   <SelectItem value="UNITS">Small size · units</SelectItem>
-                  <SelectItem value="OPT">Options · 65 qty</SelectItem>
+                  <SelectItem value="FUT">Futures · lot 65</SelectItem>
                 </SelectContent>
               </Select>
             </Field>

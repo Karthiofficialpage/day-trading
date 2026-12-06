@@ -1,0 +1,55 @@
+"""Practice account: orders and trades go to the database as they happen; the day settles into cash."""
+import datetime as dt
+
+from nselab import practice
+from nselab.data.store import save_bars
+from nselab.replay import ReplaySession
+
+from .test_backtest import _scale, day_bars
+
+DAY = "2026-07-02"
+
+
+def _practice_session() -> ReplaySession:
+    save_bars("NIFTY", _scale(day_bars(DAY, [(0, 100), (60, 104), (374, 104)])), "csv")
+    practice.reset(200000)
+    acct = practice.account()
+    s = ReplaySession(dt.date.fromisoformat(DAY), acct["cash"], contract="UNITS")
+    s.practice = practice.open_day(DAY, "UNITS")
+    return s
+
+
+def test_trades_are_recorded_and_the_day_settles_into_cash():
+    s = _practice_session()
+    day_id = s.practice["day_id"]
+    s.fast_forward("09:30")
+    s.broker.place_order("NIFTY", "BUY", 10)
+    s.fast_forward("10:30")
+    s.broker.place_order("NIFTY", "SELL", 10)
+    s.step()
+    assert len(practice.trades(day_id)) == 1
+    assert [o["status"] for o in practice.orders(day_id)] == ["COMPLETE", "COMPLETE"]
+
+    net = round(s.broker.funds()["net_pnl"], 2)
+    s.fast_forward("15:30")                         # the close settles the day by itself
+    assert s.practice is None
+    day = practice.days()[0]
+    assert day["ended_at"] and day["trades"] == 1
+    assert abs(practice.account()["cash"] - (200000 + net)) < 0.01
+
+
+def test_journal_notes_and_funds():
+    s = _practice_session()
+    s.fast_forward("09:30")
+    s.broker.place_order("NIFTY", "BUY", 5)
+    s.fast_forward("10:00")
+    s.broker.place_order("NIFTY", "SELL", 5)
+    s.step()
+    t = practice.trades(s.practice["day_id"])[0]
+    out = practice.update_trade(t["id"], {"setup": "E1", "note": "chased it", "rating": 2, "bogus": "x"})
+    assert out["setup"] == "E1" and out["note"] == "chased it" and out["rating"] == 2
+    s.close_practice()
+    cash = practice.account()["cash"]
+    assert practice.add_funds(5000)["cash"] == round(cash + 5000, 2)
+    st = practice.stats()
+    assert st["trades"] >= 1 and st["by_setup"]

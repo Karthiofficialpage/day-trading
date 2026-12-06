@@ -136,10 +136,36 @@ export type Quote = { ltp: number; prev_close: number; change: number; change_pc
 export type Tick = {
   type: "tick"; date: string; clock: string; minute: number; finished: boolean; playing: boolean; speed: number
   bars: Record<string, Bar>; quotes: Record<string, Quote>
-  events: ({ kind: "order" | "fill" | "trade" | "strategy" } & Record<string, unknown>)[]
+  events: ({ kind: "order" | "fill" | "trade" | "strategy" | "practice" } & Record<string, unknown>)[]
   orders: Order[]; positions: Position[]; funds: Funds; trades: TradeRow[]
   auto?: Record<string, unknown> | null
   /** Playing backwards, and the earliest minute the replay can go back to. */
   reversing?: boolean; earliest?: number
+  /** A practice-account day (hand trading, saved to the practice database). */
+  practice?: { day_id: number; date: string; cash_before: number } | null
   contract?: Record<string, { lot_size: number; margin_pct: number; kind: "index" | "equity"; display: string; contract: "FUT" | "UNITS" | "OPT"; point_value?: number; premium?: number }>
 }
+
+// ---------- practice account ----------
+export type PracticeAccount = { capital: number; cash: number; created_at: string }
+export type PracticeDay = {
+  id: number; date: string; contract: string; started_at: string; ended_at: string | null; cash_before: number
+  cash_after: number | null; realized: number; charges: number; net: number; trades: number; wins: number; note: string
+}
+export type PracticeTrade = {
+  id: number; day_id: number; date: string; symbol: string; direction: "LONG" | "SHORT"; qty: number
+  entry_ts: string; entry_price: number; exit_ts: string; exit_price: number; points: number
+  gross: number; charges: number; net: number; exit_reason: string; option: string | null
+  setup: string; note: string; tags: string; rating: number; mistake: string
+}
+export type PracticeStats = {
+  trades: number; wins: number; losses: number; win_rate: number | null; net: number; points: number
+  avg_win: number | null; avg_loss: number | null; profit_factor: number | null; expectancy: number | null
+  best: number | null; worst: number | null; days: number; green_days: number
+  by_setup: { setup: string; trades: number; wins: number; net: number }[]
+}
+export type PracticeSummary = {
+  account: PracticeAccount; stats: PracticeStats; days: PracticeDay[]
+  live: { day_id: number; date: string; cash_before: number; net_pnl: number; equity: number } | null
+}
+export type LedgerRow = { id: number; at: string; kind: string; amount: number; cash_after: number; note: string; day_id: number | null }

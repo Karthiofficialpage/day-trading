@@ -38,7 +38,7 @@ class BacktestConfig:
     slippage_pct: float = 0.01
     flat_at_session_end: bool = True
     squareoff_time: str = "15:20"
-    contract: str = "FUT"            # FUT (lots) | UNITS (single units, equity MIS rules)
+    contract: str = "OPT"            # OPT: ATM options (default, user 2026-12-05) | FUT (lots) | UNITS (single units, equity MIS rules)
     name: str = ""
 
 

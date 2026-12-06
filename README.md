@@ -21,6 +21,8 @@ It then opens your browser. You need Node.js LTS: the script installs it with Ho
 | Page | What it's for |
 |---|---|
 | **Terminal** | Replay any NIFTY 50 day you have data for, minute by minute (1× to 600×, step, or jump to a time). Trade it with the order window (MARKET/LIMIT/SL/SL-M, MIS/NRML/CNC, keys B / S / Esc). Orders, Positions, Trades and Funds update live. **Save to Results** keeps a session; **Carry account** keeps your P&L running across days. |
+| **Practice** | The same broker screen with a **practice account**: fake money that carries from day to day, kept in `data/practice.db`. Pick a day or a **Random day** you haven't practised, trade it by hand (B / S, MARKET/LIMIT/SL/SL-M), and every order and trade is saved as it happens. No rewinds and no auto-trading, like a live day. The day settles into your cash at 15:30, on **End day**, or when you start another day. |
+| **Journal** | Your practice record: account cash, win rate, average win and loss, P&L per day, results by setup, and the cash ledger. Each trade takes a journal entry: setup, how well you followed your plan (stars), a mistake, tags and notes. Add, withdraw or reset funds here. |
 | **Lab** | Backtest a strategy over any date range, timeframe and set of session windows (for example `09:15-11:15,12:15-14:15`), with your capital and position sizing. |
 | **Results / Dashboard** | View a run by **Day / Week / Month / Year**. Day shows candles with entry/exit markers and intraday P&L. Week shows day cards and a P&L split by session. Month is a calendar heatmap. Year has month tiles, the equity curve and a session × month table. Every view can filter to a single session. |
 | **Compare** | Overlay runs and compare them side by side, or sweep one setting (sessions, timeframe, strategy, target, stop, …). |
@@ -32,7 +34,12 @@ Put 1-minute CSV files in the `data/` folder and name each one after the instrum
 
 - **Columns:** `date` (or `timestamp`, or `date` + `time`), `open`, `high`, `low`, `close`, `volume`. Times are IST.
 - **Importing:** the engine imports new or changed files when it starts. You can also import from the Data page, which shows a coverage calendar of missing and partial days.
+- **From TradingView:** `uv run python -m nselab.data.tv_fetch` opens Chrome on TradingView. You sign in there yourself, then it pulls 1-minute bars as far back as your plan allows (about 5,000 bars without a login, more on paid plans) into `data/tradingview/` and imports them. The bars come from the chart's own feed, not from Chrome storage, which holds no bar history. Run `uv sync --group tv` once first.
 - **How NIFTY is traded:** as a futures contract (lot 65, futures margin and charges), filled at the index price as a proxy.
+
+## Opening lines and the Finance Trends rules
+
+Our own strategy (`engine/nselab/opening_lines.py`) also carries every rule from the Finance Trends rule book, each a switch in the chart's toolbox (Rule settings) and on the Strategy page's **Finance Trends rules** tab: entry window (E2/E8), opening watch (E4), fair value gap (E5), wait after a stop (E6), with the day (E7), next candle decides (E10), re-arm after a target (E11), no entry on the exit candle, minimum reward, resistance and support zones (R1–R5, `sr_zones.py`), the late opening-range scalp (SC1–SC5) and the level break (B1–B5, T1–T4, both in `extra_rules.py`), plus their exits (stop at the crossed level, target on a close inside its band, max loss). With their settings our engine takes 99.8% of the same entries as theirs on 2026 data; the rest differ only because ours fills like Kite (market orders at the next open).
 
 ## Simulated broker
 
@@ -68,6 +75,7 @@ To add a strategy, create a subclass of `Strategy` with a `signals()` method and
 ```bash
 cd engine
 uv run python -m nselab.data.cli import                         # import new/changed CSVs from data/
+uv run python -m nselab.data.tv_fetch                           # pull 1-min bars from TradingView (you sign in)
 uv run python -m nselab.data.cli gaps NIFTY --start 2026-01-01  # missing / partial days
 uv run --group dev pytest                                       # engine tests
 ```

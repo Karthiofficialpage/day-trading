@@ -189,7 +189,7 @@ def value_area_profiles(symbol: str, start: str | None = None, end: str | None =
 
 @app.get("/opening-lines/{symbol}/trades")
 def opening_lines_trades(symbol: str, start: str | None = None, end: str | None = None, replay: bool = False,
-                         rules: str = "{}", contract: str = "FUT", capital: float = 1e9):
+                         rules: str = "{}", contract: str = "OPT", capital: float = 1e9):
     """What the entry/exit rules did: every signal (entered or skipped, and why) and every trade,
     filled the way Kite would fill an algo's orders. Replay mode only sees bars up to the clock."""
     r = opening_lines.Rules.from_dict(json.loads(rules or "{}"))
@@ -209,6 +209,10 @@ def opening_lines_trades(symbol: str, start: str | None = None, end: str | None 
         x["entry_chart"] = _t(pd.Timestamp(x["entry_ts"]))
         x["signal_chart"] = _t(pd.Timestamp(x["signal_ts"])) - 60 if x.get("signal_ts") else None
         x["exit_chart"] = _t(pd.Timestamp(x["exit_ts"])) if x.get("exit_ts") else None
+    for z in out.get("sr_zones", []):
+        z["start_chart"], z["until_chart"] = _t(pd.Timestamp(z["start"])), _t(pd.Timestamp(z["until"]))
+        for o in z["occurrences"]:
+            o["time_chart"] = _t(pd.Timestamp(o["time"]))
     return {**out, "rules": r.as_dict()}
 
 
@@ -260,7 +264,7 @@ class BacktestIn(BaseModel):
     slippage_pct: float = 0.01
     flat_at_session_end: bool = True
     squareoff_time: str = "15:20"
-    contract: str = "FUT"
+    contract: str = "OPT"
     name: str = ""
 
 
@@ -552,20 +556,24 @@ class ReplayStartIn(BaseModel):
     keep_account: bool = False
     speed: float = 60
     start_time: str | None = None   # "HH:MM": bar replay starts here (earlier bars are history)
-    contract: str = "FUT"           # FUT (lots) | UNITS (single units, small accounts) | OPT (ATM options)
+    contract: str = "OPT"           # OPT (default: ATM options) | FUT (lots) | UNITS (single units, small accounts) | OPT (ATM options)
 
 
 @app.post("/replay/start")
 async def replay_start(body: ReplayStartIn):
     hub.pause()
     old = hub.session
+    was_practice = bool(old and old.practice)
+    if was_practice:                         # a practice day is settled into the account, not saved as a run
+        old.close_practice()
+        old.saved_n = len(old.broker.trades)
     if old and len(old.broker.trades) > old.saved_n:   # never lose a day's trades: save them before moving on
         try:
             _save_session(old)
         except Exception:
             pass
     broker = None
-    if body.keep_account and hub.session:
+    if body.keep_account and hub.session and not was_practice:
         broker = hub.session.broker
         broker.positions = {k: p for k, p in broker.positions.items() if p.qty}
     try:
@@ -588,6 +596,8 @@ async def replay_auto(body: AutoIn):
     """Auto-trading: the strategy places and exits orders by itself as the replay plays."""
     if not hub.session:
         raise HTTPException(400, "start a replay first")
+    if hub.session.practice:
+        raise HTTPException(400, "Practice days are traded by hand: auto-trading is off")
     hub.session.set_auto(body.rules if body.enabled else None, body.symbol)
     await _push()
     return {"enabled": hub.session.auto is not None}
@@ -712,6 +722,151 @@ def _save_session(s) -> str:
     return save_run(res)
 
 
+# ---------------- practice account (hand trading with fake money, kept in data/practice.db) ----------------
+class PracticeStartIn(BaseModel):
+    date: str | None = None          # None: a random day you haven't practised yet
+    start_time: str | None = None
+    contract: str = "OPT"
+    speed: float = 60
+
+
+@app.post("/practice/start")
+async def practice_start(body: PracticeStartIn):
+    import random
+    from . import practice
+    hub.pause()
+    old = hub.session
+    if old and old.practice:
+        old.close_practice()
+        old.saved_n = len(old.broker.trades)
+    elif old and len(old.broker.trades) > old.saved_n:
+        try:
+            _save_session(old)
+        except Exception:
+            pass
+    acct = practice.account()
+    if acct["cash"] <= 0:
+        raise HTTPException(400, "The practice account has no cash. Add funds or reset it.")
+    day = body.date
+    if not day:
+        df = store.load_bars("NIFTY")
+        done = practice.practiced_dates()
+        pool = sorted({d.isoformat() for d in df["ts"].dt.date.unique()} - done)
+        if not pool:
+            raise HTTPException(400, "You've practised every day there is data for. Pick a day.")
+        day = random.choice(pool[1:] or pool)       # skip the very first day: no previous close
+    try:
+        s = ReplaySession(dt.date.fromisoformat(day), acct["cash"], contract=body.contract)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    s.speed = body.speed
+    if body.start_time:
+        s.fast_forward(body.start_time)
+    s.snaps.clear()
+    s.practice = practice.open_day(day, body.contract)
+    hub.session = s
+    tick = s.tick(False)
+    await hub.broadcast(tick)
+    return tick
+
+
+@app.post("/practice/end")
+async def practice_end():
+    s = hub.session
+    if not s or not s.practice:
+        raise HTTPException(400, "no practice day running")
+    hub.pause()
+    day = s.close_practice()
+    s.saved_n = len(s.broker.trades)
+    await _push()
+    return day
+
+
+@app.get("/practice/account")
+def practice_account():
+    from . import practice
+    s = hub.session
+    live = None
+    if s and s.practice:
+        f = s.broker.funds()
+        live = {**s.practice, "net_pnl": f["net_pnl"], "equity": round(s.practice["cash_before"] + f["net_pnl"], 2)}
+    return {"account": practice.account(), "stats": practice.stats(), "days": practice.days(), "live": live}
+
+
+@app.get("/practice/trades")
+def practice_trades(day_id: int | None = None):
+    from . import practice
+    return practice.trades(day_id)
+
+
+@app.get("/practice/days/{day_id}/orders")
+def practice_orders(day_id: int):
+    from . import practice
+    return practice.orders(day_id)
+
+
+class JournalIn(BaseModel):
+    setup: str | None = None
+    note: str | None = None
+    tags: str | None = None
+    rating: int | None = None
+    mistake: str | None = None
+
+
+@app.patch("/practice/trades/{trade_id}")
+def practice_journal(trade_id: int, body: JournalIn):
+    from . import practice
+    try:
+        return practice.update_trade(trade_id, body.model_dump())
+    except KeyError:
+        raise HTTPException(404, "no such trade")
+
+
+class DayNoteIn(BaseModel):
+    note: str
+
+
+@app.patch("/practice/days/{day_id}")
+def practice_day_note(day_id: int, body: DayNoteIn):
+    from . import practice
+    practice.update_day_note(day_id, body.note)
+    return {"ok": True}
+
+
+class FundsIn(BaseModel):
+    amount: float
+    note: str = ""
+
+
+@app.post("/practice/funds")
+def practice_funds(body: FundsIn):
+    from . import practice
+    if hub.session and hub.session.practice:
+        raise HTTPException(400, "Finish the practice day first (End day), then add or withdraw funds.")
+    try:
+        return practice.add_funds(body.amount, body.note)
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+class ResetIn(BaseModel):
+    capital: float = 100000
+
+
+@app.post("/practice/reset")
+def practice_reset(body: ResetIn):
+    from . import practice
+    if hub.session and hub.session.practice:
+        raise HTTPException(400, "Finish the practice day first (End day).")
+    return practice.reset(body.capital)
+
+
+@app.get("/practice/ledger")
+def practice_ledger():
+    from . import practice
+    return practice.ledger()
+
+
 @app.websocket("/replay/ws")
 async def replay_ws(ws: WebSocket):
     await ws.accept()
@@ -724,6 +879,10 @@ async def replay_ws(ws: WebSocket):
             cmd = msg.get("cmd")
             s = hub.session
             if not s:
+                continue
+            if s.practice and cmd in ("back", "start", "reverse") or (s.practice and cmd == "jump" and
+                    int(str(msg.get("to", "09:30")).split(":")[0]) * 60 + int(str(msg.get("to", "09:30")).split(":")[1]) < s.minute):
+                await ws.send_json({**s.tick(s.finished), "notice": "Practice: no going back. Trade it like a live day."})
                 continue
             if cmd == "play":
                 hub.play()

@@ -4,7 +4,7 @@
  * Rules themselves come from the engine (engine/nselab/opening_lines.py).
  */
 import type { Bar } from "@/lib/api"
-import type { OpeningSetup, StrategySignal, StrategyTrade, ToolboxSettings, ToolboxSettings as TS } from "@/lib/toolbox"
+import type { OpeningSetup, SrZone, StrategySignal, StrategyTrade, ToolboxSettings, ToolboxSettings as TS } from "@/lib/toolbox"
 
 const DAY = 86400
 const OPEN = 555 * 60 // 09:15
@@ -341,5 +341,29 @@ function entryReason(ctx: LayerCtx, s: StrategySignal, t: StrategyTrade, xe: num
   const why = s.why ?? `closed past ${fmt(s.level)}`
   const ly = buy ? yh - 8 : yl + 15
   out += label(xa - half - 4, ly, `${s.rule} · ${why} → ${buy ? "buy" : "sell"} next open`, c, bg, "end", 9)
+  return out
+}
+
+/** Resistance / support zones (R1–R5): a box from the 1st occurrence to where it ended, a dot per occurrence. */
+export function renderSrZones(ctx: LayerCtx, zones: SrZone[] | undefined, lastDayOnly: boolean) {
+  if (!zones?.length || !ctx.bars.length) return ""
+  const { toX, toY, col, bars } = ctx
+  const lastDay = ctx.day ?? Math.floor(bars[bars.length - 1].time / DAY)
+  let out = ""
+  for (const z of zones) {
+    if (lastDayOnly && Math.floor(z.start_chart / DAY) !== lastDay) continue
+    const x0 = toX(z.start_chart), x1 = toX(z.until_chart) ?? ctx.w
+    const yt = toY(z.top), yb = toY(z.bottom)
+    if (x0 == null || yt == null || yb == null) continue
+    const c = col(z.kind === "resistance" ? "--loss" : "--profit")
+    const y = Math.min(yt, yb), h = Math.max(2, Math.abs(yb - yt))
+    out += `<rect x="${x0}" y="${y}" width="${Math.max(2, x1 - x0)}" height="${h}" fill="${c}" fill-opacity="0.13" stroke="${c}" stroke-opacity="0.6" stroke-dasharray="4 3"/>`
+    const tag = `${z.kind === "resistance" ? "R" : "S"} ${z.end === "third" ? "3rd push" : z.end === "broken" ? "broken" : `${z.occurrences.length}×`}`
+    out += `<text x="${x0 + 3}" y="${z.kind === "resistance" ? y - 3 : y + h + 11}" font-size="10" fill="${c}">${tag}</text>`
+    for (const o of z.occurrences) {
+      const ox = toX(o.time_chart), oy = toY(o.price)
+      if (ox != null && oy != null) out += `<circle cx="${ox}" cy="${oy}" r="3" fill="${c}"/><text x="${ox + 4}" y="${oy + (z.kind === "resistance" ? -4 : 11)}" font-size="9" fill="${c}">${o.n}</text>`
+    }
+  }
   return out
 }

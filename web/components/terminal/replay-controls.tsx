@@ -41,7 +41,7 @@ export type Contract = "FUT" | "UNITS" | "OPT"
 type ContractInfo = { contract: Contract; display: string; lot_size: number; margin_pct: number; about: string; margin_per_lot?: number; rupees_per_point?: number; premium?: number; option?: string }
 export const contractLabel = (c?: Contract) => (c === "UNITS" ? "units" : c === "OPT" ? "options" : "FUT")
 
-export async function startReplay(date: string, capital: number, keep: boolean, startTime?: string, contract: Contract = "FUT") {
+export async function startReplay(date: string, capital: number, keep: boolean, startTime?: string, contract: Contract = "OPT") {
   try {
     const t = await api<Tick>("/replay/start", { method: "POST", json: { date, capital, keep_account: keep, contract, start_time: startTime && startTime !== "09:15" ? startTime : null } })
     applyTick(t)
@@ -63,7 +63,7 @@ export function ReplayStartCard({ embedded, initial, onDone, onResume }: {
   const [date, setDate] = React.useState<string | undefined>(initial?.date)
   const [capital, setCapital] = React.useState(String(initial?.capital ?? 10000))
   const [from, setFrom] = React.useState("09:15")
-  const [contract, setContract] = React.useState<Contract>(initial?.contract ?? "UNITS")
+  const [contract, setContract] = React.useState<Contract>(initial?.contract ?? "OPT")
   const [info, setInfo] = React.useState<ContractInfo[]>([])
   React.useEffect(() => {
     if (!date && days.length) setDate(days[days.length - 1])
@@ -116,9 +116,9 @@ export function ReplayStartCard({ embedded, initial, onDone, onResume }: {
           <div className="space-y-1.5">
             <Label>Trade as</Label>
             <ToggleGroup type="single" variant="outline" value={contract} onValueChange={(v) => v && setContract(v as Contract)} className="w-full">
+              <ToggleGroupItem value="OPT" className="flex-1">ATM options · 65 qty</ToggleGroupItem>
               <ToggleGroupItem value="UNITS" className="flex-1">Small size · units</ToggleGroupItem>
               <ToggleGroupItem value="FUT" className="flex-1">Futures · lot 65</ToggleGroupItem>
-              <ToggleGroupItem value="OPT" className="flex-1">Options · 65 qty</ToggleGroupItem>
             </ToggleGroup>
             <p className="text-muted-foreground text-xs">
               {contract === "FUT"
@@ -226,10 +226,12 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
     setKeepState(v)
   }
   const playingRef = React.useRef(false)
+  const practiceRef = React.useRef(false)
   const isPlaying = !!t?.playing || !!t?.reversing
   React.useEffect(() => {
     playingRef.current = isPlaying
-  }, [isPlaying])
+    practiceRef.current = !!t?.practice
+  }, [isPlaying, t?.practice])
   // keyboard like TradingView: Shift+→ forward one bar, Shift+← back one bar, Shift+↓ play/pause
   React.useEffect(() => {
     const k = (e: KeyboardEvent) => {
@@ -239,7 +241,7 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
         send({ cmd: "step" })
       } else if (e.key === "ArrowLeft") {
         e.preventDefault()
-        send({ cmd: "back", n: 1 })
+        if (!practiceRef.current) send({ cmd: "back", n: 1 })
       } else if (e.key === "ArrowDown") {
         e.preventDefault()
         send({ cmd: playingRef.current ? "pause" : "play" })
@@ -257,10 +259,13 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
   const earliest = t.earliest ?? t.minute
   const atStart = t.minute <= earliest
   const goto = (d: string) => startReplay(d, t.funds.opening_balance, keep, undefined, contract)
+  const practice = !!t.practice   // practice day: no going back, no switching days mid-way
 
   return (
     <div className="bg-background flex flex-wrap items-center gap-1.5 border-t px-2 py-1.5">
+      {practice && <Badge variant="outline" className="border-profit/40 text-profit">Practice · no rewind</Badge>}
       {/* left: go to date, like TradingView's bottom toolbar */}
+      {!practice && <>
       <Tooltip>
         <TooltipTrigger asChild>
           <Button size="icon" variant="ghost" disabled={!prev} onClick={() => prev && goto(prev)} aria-label="Previous day"><ChevronLeft /></Button>
@@ -282,9 +287,11 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
         </TooltipTrigger>
         <TooltipContent side="top">When switching days, keep the running P&L instead of resetting capital</TooltipContent>
       </Tooltip>
+      </>}
 
       {/* middle: bar replay transport */}
       <div className="mx-auto flex items-center gap-1.5">
+        {!practice && <>
         <Tooltip>
           <TooltipTrigger asChild>
             <Toggle variant="outline" pressed={cutting} onPressedChange={onCutting} aria-label="Select bar" className="gap-1.5 px-2.5">
@@ -324,6 +331,7 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
           </TooltipTrigger>
           <TooltipContent side="top">{t.reversing ? "Pause" : "Play backwards: rewinds a minute at a time at the replay speed"}</TooltipContent>
         </Tooltip>
+        </>}
         <Tooltip>
           <TooltipTrigger asChild>
             {t.playing ? (
@@ -363,6 +371,7 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
             {["09:15", "09:30", "10:00", "11:15", "12:15", "13:00", "14:15", "15:00", "15:30"].map((x) => {
               const m = +x.slice(0, 2) * 60 + +x.slice(3)
               const earlier = m < t.minute
+              if (practice && earlier) return null
               return (
                 <DropdownMenuItem key={x} disabled={m === t.minute || (earlier ? m < earliest && t.minute <= earliest : t.finished)}
                   onClick={() => send({ cmd: "jump", to: x })} className="num justify-between gap-6">
@@ -383,8 +392,8 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
       <div className="flex items-center gap-2">
         {t.finished ? (
           <>
-            <Badge variant="secondary">Day complete</Badge>
-            {next && <Button size="sm" variant="outline" onClick={() => goto(next)}>Next day →</Button>}
+            <Badge variant="secondary">{practice ? "Day settled" : "Day complete"}</Badge>
+            {next && !practice && <Button size="sm" variant="outline" onClick={() => goto(next)}>Next day →</Button>}
           </>
         ) : (
           <span className="num text-muted-foreground text-xs">{t.clock.slice(11, 16)}</span>

@@ -5,7 +5,7 @@ import { ChevronDown, LineChart } from "lucide-react"
 
 import { CandleChart, type ChartHandle, type Overlay, type PriceLineSpec } from "@/components/charts/candle-chart"
 import { LayersBar } from "@/components/charts/layers-bar"
-import { renderOpeningLines, renderTrades, tradeNumbers, type LayerCtx } from "@/components/charts/opening-lines"
+import { renderOpeningLines, renderSrZones, renderTrades, tradeNumbers, type LayerCtx } from "@/components/charts/opening-lines"
 import { renderValueArea, type ValueProfile } from "@/components/charts/value-area"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -88,7 +88,7 @@ export function ChartPanel({ symbol }: { symbol: string }) {
   const rulesJson = JSON.stringify(engineRules(box))
   const [plan, setPlan] = React.useState<StrategyPlan>({ signals: [], trades: [] })
   React.useEffect(() => publishPlan(plan), [plan])
-  const tradeOn = box.opening.enabled && (box.trade.e1 || box.trade.va || box.trade.zones || box.trade.skipped || box.trade.paths)
+  const tradeOn = box.opening.enabled && (box.trade.e1 || box.trade.va || box.trade.zones || box.trade.skipped || box.trade.paths || box.trade.srZones || box.trade.scalp || box.trade.lb)
   // value area: the profile each day trades against
   const vaOn = box.opening.enabled && (box.trade.vaLines || box.trade.vaBars)
   const { vaBucket, vaPct, vaMode } = box.trade
@@ -131,7 +131,8 @@ export function ChartPanel({ symbol }: { symbol: string }) {
     (ctx: LayerCtx) =>
       (vaOn ? renderValueArea(ctx, profiles, trade, !opening.allDays) : "") +
       renderOpeningLines(ctx, setups, opening) +
-      (opening.enabled && (trade.e1 || trade.va || trade.zones || trade.skipped || trade.paths) ? renderTrades(ctx, plan.trades, plan.signals, trade, !opening.allDays, picked) : ""),
+      (opening.enabled && trade.srZones ? renderSrZones(ctx, plan.sr_zones, !opening.allDays) : "") +
+      (opening.enabled && (trade.e1 || trade.va || trade.zones || trade.skipped || trade.paths || trade.scalp || trade.lb) ? renderTrades(ctx, plan.trades, plan.signals, trade, !opening.allDays, picked) : ""),
     [setups, opening, plan, trade, picked, vaOn, profiles],
   )
   const nums = React.useMemo(() => tradeNumbers(plan.trades), [plan.trades])

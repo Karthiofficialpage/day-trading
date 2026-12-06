@@ -40,11 +40,14 @@ export function BottomPanel({
   onTab,
   onModify,
   onSelect,
+  extra,
 }: {
   tab: string
   onTab: (t: string) => void
   onModify: (o: Order) => void
   onSelect: (s: string) => void
+  /** One more tab (the practice journal). */
+  extra?: { value: string; label: string; content: React.ReactNode }
 }) {
   const t = useReplay()
   const orders = t?.orders ?? []
@@ -80,6 +83,7 @@ export function BottomPanel({
           <TabsTrigger value="signals">Signals</TabsTrigger>
           <TabsTrigger value="funds">Funds</TabsTrigger>
           <TabsTrigger value="days">Compare days</TabsTrigger>
+          {extra && <TabsTrigger value={extra.value}>{extra.label}</TabsTrigger>}
         </TabsList>
         {t && (
           <div className="num text-sm">
@@ -212,6 +216,8 @@ export function BottomPanel({
         <TabsContent value="signals" className="m-0">
           <SignalsTab />
         </TabsContent>
+
+        {extra && <TabsContent value={extra.value} className="m-0 p-4">{extra.content}</TabsContent>}
 
         <TabsContent value="days" className="m-0 p-4">
           {t ? <LiveDayCompare active={tab === "days"} /> : <p className="text-muted-foreground p-6 text-center text-sm">Start a replay day to compare it with previous days.</p>}

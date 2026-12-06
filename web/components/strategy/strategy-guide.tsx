@@ -164,8 +164,59 @@ export function StrategyGuide() {
       body: `Points = exit − entry for up trades, entry − exit for down trades, on the fill prices. ₹ = points × quantity (${t.lots} lot${t.lots > 1 ? "s" : ""} × 65) − charges: brokerage (₹20 or 0.03% an order), STT on the sell side, exchange charges, SEBI fee, stamp duty and GST.` },
   ]
 
+  const ADDED_FT = "5 Dec 2026"
+  const ftFilters: RuleDef[] = [
+    { id: "E2", title: "Entry window", added: ADDED_FT, version: "FT",
+      body: <>The E1 close must be {t.entryMin || band} to {t.entryMax || "any"} points past the level{t.entryMax ? "" : " (set a cap in Rule settings; their v2 used 20)"}. Closes that barely cross, or that ran too far at once, are skipped. Their E2 and E8.</> },
+    { id: "E4", title: "Opening watch", added: ADDED_FT, version: "FT",
+      body: `No entries before ${t.entryFrom}. The open is only watched: do prices respect the levels? Zones keep counting meanwhile. Their default was 30 minutes (09:45).` },
+    { id: "E5", title: "Fair value gap", added: ADDED_FT, version: "FT", toggle: { on: t.fvg, onChange: tr("fvg"), disabled: off },
+      body: "E1 needs a gap the trade's way on the signal candle or the 2 before: for a buy, a candle's low at least 3 points above the high two candles earlier (mirror for a sell)." },
+    { id: "E6", title: "Wait after a stop", added: ADDED_FT, version: "FT", toggle: { on: t.failWait, onChange: tr("failWait"), disabled: off },
+      body: `After a stopped trade, no entries until price touches a line ${step} points either side of its level.` },
+    { id: "E7", title: "With the day", added: ADDED_FT, version: "FT", toggle: { on: t.trend, onChange: tr("trend"), disabled: off },
+      body: "Buys only while the close is above the 09:15 open, sells only below it." },
+    { id: "E10", title: "Next candle decides", added: ADDED_FT, version: "FT",
+      toggle: { on: t.confirm !== "off", onChange: (v) => setToolbox("trade", { confirm: v ? "same" : "off" }), disabled: off },
+      body: t.confirm === "follow"
+        ? "Follow: we enter on the next candle's close, the way it closed. Against the signal, it's a bet back to the broken level, stopped at the next level the other way."
+        : "Same: the signal waits a candle; we enter only if the next candle closes the same colour. A doji or the other colour skips it." },
+    { id: "E11", title: "A level that paid waits for a retest", added: ADDED_FT, version: "FT", toggle: { on: t.rearm, onChange: tr("rearm"), disabled: off },
+      body: "Once an E1 trade reaches its target, the same level and side is skipped until a later candle touches that level again." },
+    { id: "E3", title: "Not on the exit candle", added: ADDED_FT, version: "FT", toggle: { on: t.exitWait, onChange: tr("exitWait"), disabled: off },
+      body: "No new entry on the candle where a resting target or stop just filled." },
+    { id: "E12", title: "Minimum reward", added: ADDED_FT, version: "FT",
+      body: t.minReward ? `Skip when the take profit is less than ${t.minReward} points from the close.` : "Off (0). Set it in Rule settings to skip trades whose take profit is too close." },
+  ]
+  const ftZones: RuleDef[] = [
+    { id: "R1", title: "Occurrence", added: ADDED_FT, version: "FT", toggle: { on: t.srZones, onChange: tr("srZones"), disabled: off },
+      body: `A candle pushes up (high ≥ the previous high), its high goes 0–20 points past a level's +${band} line, and the next candle closes 5+ points below that high. Support is the mirror on the −${band} lines. The opening candles don't count.` },
+    { id: "R2", title: "2nd occurrence: a zone", added: ADDED_FT, version: "FT",
+      body: `Two occurrences on the same line, with price back below the line between them, make a zone from the line to the highest high. It's drawn as a dashed box.` },
+    { id: "R3", title: "Wait for the 3rd", added: ADDED_FT, version: "FT", toggle: { on: t.srZones && t.srBlock, onChange: (v) => setToolbox("trade", v ? { srZones: true, srBlock: true } : { srBlock: false }), disabled: off },
+      body: "While a zone has 2 occurrences, E1 entries whose path to the target crosses it are skipped." },
+    { id: "R4", title: "3rd push: bet the other way", added: ADDED_FT, version: "FT", toggle: { on: t.srZones && t.srBet, onChange: (v) => setToolbox("trade", v ? { srZones: true, srBet: true } : { srBet: false }), disabled: off },
+      body: `The 3rd push past the line is a sell at resistance (buy at support), target ${step} points from the entry, stop at the zone's extreme.` },
+    { id: "R5", title: "Broken zone", added: ADDED_FT, version: "FT", body: "A close beyond the zone's extreme breaks it; counting starts over." },
+  ]
+  const ftOther: RuleDef[] = [
+    { id: "SC", title: "Scalp: late opening-range breakout", added: ADDED_FT, version: "FT", toggle: { on: t.scalp, onChange: tr("scalp"), disabled: off },
+      body: `The range is the high and low of the first ${t.scalpRange} minutes. From ${t.scalpStart} minutes after the open, the first 1-minute close above the range is a buy, below it a sell; each side once a day. Target ${t.scalpTp} and stop ${t.scalpSl} points from the fill. ${t.scalpGuard === "flat" ? "No scalp while another trade is open." : t.scalpGuard === "same" ? "Only the open trade's way." : "Ignores other trades."}` },
+    { id: "LB", title: "Level break", added: ADDED_FT, version: "FT", toggle: { on: t.lb, onChange: tr("lb"), disabled: off },
+      body: `A candle touches a level (B1). The first later close past its ±${band} band is the break${t.lbBodyCross ? ", with its body crossing the band line" : ""} (B2). The next candle must open and close inside the corridor to the next level's band (B3); ${t.lbDirection === "color" ? "its colour picks the side" : t.lbDirection === "fade" ? "we bet back to the level" : "we go the break's way"} (B4). Target ${t.lbTarget === "points" ? `${t.lbTargetPts} points` : t.lbTarget === "edge" ? "the next level's band edge" : "the next level"}${t.lbStop ? `, stop ${t.lbStop} points` : ", no stop"}${t.lbAfter ? `, out if still behind the entry after ${t.lbAfter} candles` : ""}${t.lbRangeStop ? ", out on a close back inside the broken band" : ""}.` },
+    { id: "XL", title: "Stop at the crossed level", added: ADDED_FT, version: "FT",
+      toggle: { on: t.stop === "level", onChange: (v) => setToolbox("trade", { stop: v ? "level" : "signal_candle" }), disabled: off },
+      body: "Their X2: wrong when price comes back across the broken level. With “Stop counts when: a candle closes past it” it's exactly their rule; on a touch it's their X11 wick stop." },
+    { id: "XB", title: "Target: a close inside its band", added: ADDED_FT, version: "FT",
+      toggle: { on: t.targetFill === "band", onChange: (v) => setToolbox("trade", { targetFill: v ? "band" : "touch" }), disabled: off },
+      body: `Their X10: the win needs a candle to close within ${band} points of the target level (or past it); then we exit at the next open.` },
+    { id: "XM", title: "Max loss", added: ADDED_FT, version: "FT",
+      body: t.stopMax ? `No stop is ever more than ${t.stopMax} points from the fill (their X12).` : "Off (0). Set it in Rule settings to cap every stop at that many points from the fill (their X12)." },
+  ]
+
   const tabs = [
     { id: "setup", label: "Setup & entry" },
+    { id: "ft", label: "Finance Trends rules" },
     { id: "value", label: "Value area" },
     { id: "exit", label: "Exit" },
     { id: "order", label: "Rule order & execution" },
@@ -194,6 +245,11 @@ export function StrategyGuide() {
           <Section title="Setup" description="How each day's starting line is found." rules={setup} />
           <Section title="Level and range" description="The grid every later rule is measured from." rules={levels} />
           <Section title="Entry" description="When a candle close becomes a trade." rules={entry} />
+        </TabsContent>
+        <TabsContent value="ft" className="grid items-start gap-3 lg:grid-cols-3">
+          <Section title="Entry filters" description="From the Finance Trends rule book, on top of E1. All off by default." rules={ftFilters} />
+          <Section title="Resistance & support" description="Their v3: zones where price was pushed back twice past the same band line." rules={ftZones} />
+          <Section title="More entries and exits" description="Their scalp and level-break strategies, and their exit variants, on our levels and Kite fills." rules={ftOther} />
         </TabsContent>
         <TabsContent value="value">
           <Section title="Value area" description="An independent entry rule set, on the same levels: trade rejection and acceptance at the edges of value." rules={value} cols={2} />

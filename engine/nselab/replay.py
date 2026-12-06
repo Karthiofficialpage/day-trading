@@ -51,7 +51,8 @@ class ReplaySession:
         self.events: list[dict] = []
         self.equity_ts: list[pd.Timestamp] = []
         self.equity_val: list[float] = []
-        self.broker.on_event = lambda kind, p: self.events.append({"kind": kind, **p})
+        self.practice: dict | None = None   # practice account day: {"day_id", "date", "cash_before"}
+        self.broker.on_event = lambda kind, p: self._on_event(kind, p)
         self.broker.now = self.ts(self.minute)
         self.auto = None                  # opening_lines.Trader when auto-trading is on
         self.rules: dict = {}             # the chart's strategy rules
@@ -60,6 +61,23 @@ class ReplaySession:
         self.snaps: dict[int, tuple] = {}   # minute -> state just before that bar played (for going back)
         self.reversing = False            # playing backwards
         self._build_shadow()
+
+    def _on_event(self, kind: str, p: dict) -> None:
+        self.events.append({"kind": kind, **p})
+        if self.practice and kind in ("order", "trade"):
+            from . import practice
+            practice.record(self.practice["day_id"], kind, p)
+
+    def close_practice(self) -> dict | None:
+        """Square off anything still open and settle the practice day into the account."""
+        if not self.practice:
+            return None
+        from . import practice
+        b = self.broker
+        b.square_off(None, b.now, reason="practice day end", products=("MIS", "NRML", "CNC"))
+        day = practice.close_day(self.practice["day_id"], b.funds())
+        self.practice = None
+        return day
 
     def set_auto(self, rules: dict | None, symbol: str = "NIFTY") -> None:
         """Switch the strategy's automatic orders on (rules) or off (None) mid-replay."""
@@ -117,7 +135,7 @@ class ReplaySession:
         sigs = [dict(x) for x in t.signals if x["closed_at"][:10] == self.day.isoformat()]
         sigs = grade(sigs, today, t.r, live=True)
         return {"signals": sigs, "trades": trades_view(t.b, symbol, last, self.day), "predictions": prediction_stats(sigs),
-                "source": "auto" if t is self.auto else "rules"}
+                "sr_zones": t.sr_view(), "source": "auto" if t is self.auto else "rules"}
 
     def ts(self, minute: int) -> pd.Timestamp:
         return pd.Timestamp(self.day) + pd.Timedelta(minutes=minute)
@@ -143,7 +161,7 @@ class ReplaySession:
         target = max(self.earliest, min(minute, self.minute))
         if target < self.minute and target in self.snaps:
             b, auto, shadow, hi, lo, rules, n = copy.deepcopy(self.snaps[target])
-            b.on_event = lambda kind, p: self.events.append({"kind": kind, **p})
+            b.on_event = lambda kind, p: self._on_event(kind, p)
             self.broker, self.auto, self.shadow, self.hi, self.lo, self.rules = b, auto, shadow, hi, lo, rules
             del self.equity_ts[n:], self.equity_val[n:]
             self.minute = target
@@ -191,6 +209,9 @@ class ReplaySession:
                 b.square_off(None, b.now, reason="auto square-off 15:20")
         self.equity_ts.append(ts)
         self.equity_val.append(b.equity())
+        if self.finished and self.practice:          # the close: settle the practice day into the account
+            day = self.close_practice()
+            self.events.append({"kind": "practice", "status": "closed", **(day or {})})
         return self.tick(False, new_bars)
 
     def fast_forward(self, hhmm: str) -> None:
@@ -221,7 +242,7 @@ class ReplaySession:
                 "speed": self.speed, "bars": new_bars or {}, "quotes": self.quotes(), "events": ev,
                 "orders": self.broker.orders_view(), "positions": self.broker.positions_view(),
                 "funds": self.broker.funds(), "trades": [t.as_dict() for t in self.broker.trades],
-                "auto": self.auto.r.as_dict() if self.auto else None,
+                "auto": self.auto.r.as_dict() if self.auto else None, "practice": self.practice,
                 "contract": {sym: self.broker.ins(sym).as_dict() for sym in self.bars}}
 
     def history(self, symbol: str, days_back: int = 3) -> pd.DataFrame:

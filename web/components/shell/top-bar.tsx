@@ -19,6 +19,8 @@ import { cn } from "@/lib/utils"
 
 const NAV = [
   { href: "/", label: "Terminal" },
+  { href: "/practice", label: "Practice" },
+  { href: "/journal", label: "Journal" },
   { href: "/dashboard", label: "Dashboard" },
   { href: "/lab", label: "Lab" },
   { href: "/results", label: "Results" },

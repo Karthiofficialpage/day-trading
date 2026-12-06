@@ -1,6 +1,11 @@
+import functools
 import pandas as pd
 
 from nselab import opening_lines as ol
+
+# Most tests here were written for the rules before the 2026-12-05 tuning: no day limit, no entry cap,
+# the deciding candle's stop and a take profit 2 points early. Keyword arguments still override these.
+OLD = functools.partial(ol.Rules, max_trades=0, entry_max=0.0, stop="signal_candle", target_gap=2.0)
 
 
 def _day(c1, c2, date="2026-03-02"):
@@ -45,16 +50,16 @@ def _bars(rows, date="2026-03-02"):
 
 
 # the older exits (opposite-level stop, take at the level, no near-target gate) that these tests were written for
-R = ol.Rules(stop="opposite_level", target_gap=0, near_target=False)
+R = OLD(stop="opposite_level", target_gap=0, near_target=False)
 
 
 def test_e1_up_needs_green_close_15_past_a_crossed_level():
     s = ol.entry_signal(990, 1020, 985, 1016, None, 1000, R)          # green, opened below 1000, closed 1016
     assert s["side"] == "BUY" and s["level"] == 1000 and s["target"] == 1050 and s["stop"] == 950
     assert ol.entry_signal(990, 1020, 985, 1014, None, 1000, R) is None   # only 14 past the level
-    assert ol.entry_signal(1002, 1020, 1001, 1018, None, 1000, ol.Rules(cross="open_or_move"), prev_zone=0) is None
-    assert ol.entry_signal(1002, 1020, 1001, 1018, None, 1000, ol.Rules(stop="opposite_level", target_gap=0, near_target=False, cross="open")) is None  # body didn't cross
-    s = ol.entry_signal(1002, 1020, 1001, 1018, None, 1000, ol.Rules(cross="open_or_move"), prev_zone=-1)   # real move
+    assert ol.entry_signal(1002, 1020, 1001, 1018, None, 1000, OLD(cross="open_or_move"), prev_zone=0) is None
+    assert ol.entry_signal(1002, 1020, 1001, 1018, None, 1000, OLD(stop="opposite_level", target_gap=0, near_target=False, cross="open")) is None  # body didn't cross
+    s = ol.entry_signal(1002, 1020, 1001, 1018, None, 1000, OLD(cross="open_or_move"), prev_zone=-1)   # real move
     assert s["level"] == 1000 and s["via"] == "move" and "real move" in s["why"]
     assert ol.entry_signal(1016, 1020, 985, 990, None, 1000, R) is None    # red candle can't go long
 
@@ -65,9 +70,9 @@ def test_e1_down():
 
 
 def test_e1_cross_modes():
-    r = ol.Rules(stop="opposite_level", target_gap=0, near_target=False, cross="prev_close")
+    r = OLD(stop="opposite_level", target_gap=0, near_target=False, cross="prev_close")
     assert ol.entry_signal(1002, 1020, 1001, 1018, 995, 1000, r)["level"] == 1000
-    r = ol.Rules(stop="opposite_level", target_gap=0, near_target=False, cross="wick")
+    r = OLD(stop="opposite_level", target_gap=0, near_target=False, cross="wick")
     assert ol.entry_signal(1002, 1020, 998, 1018, None, 1000, r)["level"] == 1000
 
 
@@ -100,7 +105,7 @@ def test_no_room_and_one_position():
     res = _run(OPEN + [("09:17", 990, 1012, 989, 1011), ("09:18", 1012, 1020, 1010, 1015),
                        ("09:19", 1040, 1066, 1039, 1062)])
     assert [s["status"] for s in res["signals"]][:1] == ["entered"]
-    r2 = ol.Rules(stop="opposite_level", target_gap=0, near_target=False, cross="wick")
+    r2 = OLD(stop="opposite_level", target_gap=0, near_target=False, cross="wick")
     s = ol.entry_signal(1040, 1066, 1039, 1062, None, 995, r2)          # crossed 1045 by wick, close 17 above
     assert s["target"] == 1095
 
@@ -111,7 +116,7 @@ def test_doji_day_never_trades():
 
 
 def test_signal_close_fill_mode():
-    res = _run(OPEN + [("09:17", 990, 1012, 989, 1011), ("09:18", 1020, 1050, 1019, 1048)], ol.Rules(stop="opposite_level", target_gap=0, near_target=False, fill="signal_close"))
+    res = _run(OPEN + [("09:17", 990, 1012, 989, 1011), ("09:18", 1020, 1050, 1019, 1048)], OLD(stop="opposite_level", target_gap=0, near_target=False, fill="signal_close"))
     assert res["trades"][0]["entry_price"] == 1011
 
 
@@ -119,7 +124,7 @@ def test_small_capital_trades_units():
     rows = OPEN + [("09:17", 990, 1012, 989, 1011), ("09:18", 1012, 1030, 1010, 1028), ("09:19", 1028, 1050, 1027, 1048)]
     fut = ol.simulate(_bars(rows), "NIFTY", R, capital=5_000)  # 1 lot needs 65 × 1011 × 12% ≈ ₹7,900
     assert fut["trades"] == [] and "not enough capital" in fut["signals"][0]["reason"]
-    units = ol.simulate(_bars(rows), "NIFTY", ol.Rules(stop="opposite_level", target_gap=0, near_target=False, size="max"), capital=10_000, contract="UNITS")
+    units = ol.simulate(_bars(rows), "NIFTY", OLD(stop="opposite_level", target_gap=0, near_target=False, size="max"), capital=10_000, contract="UNITS")
     t = units["trades"][0]
     # 20% MIS margin on ~1011 per unit, 98% of ₹10,000 usable -> 48 units
     assert t["qty"] == 48 and t["exit_reason"] == "OL target"
@@ -136,7 +141,7 @@ def test_prediction_grading():
     assert live["signals"][0]["outcome"] == "pending" and live["predictions"]["all"]["pending"] == 1
 
 
-WAIT = ol.Rules(stop="points", stop_pts=15, wait_candles=5, next_close_exit=False)
+WAIT = OLD(stop="points", stop_pts=15, wait_candles=5, next_close_exit=False)
 
 
 def test_wait_ignores_early_dip_then_hits_target():
@@ -148,7 +153,7 @@ def test_wait_ignores_early_dip_then_hits_target():
     assert res["trades"][0]["exit_reason"] == "OL target"
     assert res["signals"][0]["outcome"] == "right"
     # the plain 15-point stop without a wait would have been stopped in the dip
-    assert _run(rows, ol.Rules(stop="points", stop_pts=15))["trades"][0]["exit_reason"] == "OL stop"
+    assert _run(rows, OLD(stop="points", stop_pts=15))["trades"][0]["exit_reason"] == "OL stop"
 
 
 def test_wait_check_exits_when_5th_close_is_past_the_stop():
@@ -165,7 +170,7 @@ def test_target_on_close_needs_a_close():
     # 09:18's wick reaches 1045 but closes below it: still in; 09:19 closes past it -> market exit at 09:20's open
     rows = OPEN + [("09:17", 990, 1012, 989, 1011), ("09:18", 1012, 1050, 1010, 1030), ("09:19", 1030, 1052, 1028, 1047),
                    ("09:20", 1046, 1049, 1040, 1045)]
-    res = _run(rows, ol.Rules(stop="opposite_level", target_gap=0, near_target=False, target_fill="close"))
+    res = _run(rows, OLD(stop="opposite_level", target_gap=0, near_target=False, target_fill="close"))
     t = res["trades"][0]
     assert t["exit_reason"] == "OL target" and t["exit_ts"].endswith("09:20:00")
     assert res["signals"][0]["outcome"] == "right" and res["signals"][0]["resolved_at"].endswith("09:19:00")
@@ -182,7 +187,7 @@ def test_next_candle_closing_below_the_signal_close_exits():
     assert t["exit_reason"] == "OL next close" and t["exit_price"] < 1005
     assert res["signals"][0]["outcome"] == "wrong"
     off = _run(SIG + [("09:18", 1012, 1014, 1000, 1005), ("09:19", 1004, 1006, 1001, 1003)],
-               ol.Rules(stop="opposite_level", target_gap=0, near_target=False, next_close_exit=False))
+               OLD(stop="opposite_level", target_gap=0, near_target=False, next_close_exit=False))
     assert off["trades"][0]["exit_reason"] == "open"      # without the rule the trade stays on
 
 
@@ -193,13 +198,15 @@ def test_next_candle_reads_the_trade_candle_size():
     nxt = [("09:25", 1012, 1013, 1002, 1003), ("09:26", 1003, 1012, 1002, 1010),             # 1m dip: no exit yet
            ("09:27", 1010, 1012, 1006, 1008), ("09:28", 1008, 1010, 1006, 1007), ("09:29", 1007, 1009, 1006, 1008),
            ("09:30", 1008, 1009, 1004, 1005)]                                                  # 5m closes 1008 < 1011
-    res = _run(OPEN + flat + sig5 + nxt, ol.Rules(stop="opposite_level", target_gap=0, near_target=False, timeframe=5))
+    res = _run(OPEN + flat + sig5 + nxt, OLD(stop="opposite_level", target_gap=0, near_target=False, timeframe=5))
     t = res["trades"][0]
     assert t["exit_reason"] == "OL next close" and t["exit_ts"].endswith("09:30:00")
 
 
-def test_no_daily_limit_by_default():
-    assert ol.Rules().max_trades == 0
+def test_adopted_defaults_2026_12_05():
+    r = ol.Rules()      # best combo of the 2026 options search
+    assert (r.max_trades, r.entry_max, r.stop, r.target_gap) == (2, 20.0, "opposite_level", 0.0)
+    assert OLD().max_trades == 0
 
 
 # ---------- options contract ----------
@@ -229,15 +236,15 @@ def test_options_short_signal_buys_a_pe():
 
 
 # ---------- user's rules, 2026-12-05: trigger-candle stop, take 2 pts early, near-target skip ----------
-NEW = ol.Rules(stop="signal_candle", stop_max=25, next_close_exit=False)
+NEW = OLD(stop="signal_candle", stop_max=25, next_close_exit=False)
 
 
 def test_stop_is_the_trigger_candle_low_capped_at_25():
-    s = ol.entry_signal(995, 1020, 994, 1016, None, 1000, ol.Rules(stop="signal_candle", stop_max=25))                 # low 994, 22 from the close
+    s = ol.entry_signal(995, 1020, 994, 1016, None, 1000, OLD(stop="signal_candle", stop_max=25))                 # low 994, 22 from the close
     assert s["stop"] == 994 and s["take"] == 1048 and "closed 16.0 pts above" in s["why"]
-    s = ol.entry_signal(960, 1020, 958, 1016, None, 1000, ol.Rules(stop="signal_candle", stop_max=25))                # low 958 is 58 away
+    s = ol.entry_signal(960, 1020, 958, 1016, None, 1000, OLD(stop="signal_candle", stop_max=25))                # low 958 is 58 away
     assert s["candle_stop"] == 958 and s["stop"] == 991                             # capped 25 from the close
-    s = ol.entry_signal(1060, 1062, 1030, 1034, None, 1000, ol.Rules(stop="signal_candle", stop_max=25))              # short: the candle high
+    s = ol.entry_signal(1060, 1062, 1030, 1034, None, 1000, OLD(stop="signal_candle", stop_max=25))              # short: the candle high
     assert s["stop"] == 1059 and s["take"] == 1002                                  # 1062 capped to 1034 + 25
 
 
@@ -261,11 +268,11 @@ def test_skip_inside_the_next_levels_zone():
     rows = OPEN + [("09:17", 990, 1035, 989, 1031)]                                  # 1031 is 14 from 1045
     s = _run(rows, NEW)["signals"][0]
     assert s["status"] == "skipped" and "zone" in s["reason"]
-    assert _run(rows, ol.Rules(stop="signal_candle", near_target=False, next_close_exit=False))["signals"][0]["status"] == "entered"
+    assert _run(rows, OLD(stop="signal_candle", near_target=False, next_close_exit=False))["signals"][0]["status"] == "entered"
 
 
 # ---------- real moves and parallel trades (user, 2026-12-05) ----------
-PAR = ol.Rules(stop="signal_candle", cross="open_or_move", next_close_exit=False, near_target=False)
+PAR = OLD(stop="signal_candle", cross="open_or_move", next_close_exit=False, near_target=False)
 
 
 def test_two_candle_cross_is_a_real_move():
@@ -274,7 +281,7 @@ def test_two_candle_cross_is_a_real_move():
     rows = OPEN + [("09:17", 990, 991, 975, 976), ("09:18", 976, 1000, 975, 999), ("09:19", 999, 1013, 998, 1012)]
     sigs = _run(rows, PAR)["signals"]
     assert [(s["time"][11:16], s["side"], s["via"]) for s in sigs] == [("09:17", "SELL", "move"), ("09:19", "BUY", "move")]
-    body_only = _run(rows, ol.Rules(stop="signal_candle", cross="open", next_close_exit=False, near_target=False))["signals"]
+    body_only = _run(rows, OLD(stop="signal_candle", cross="open", next_close_exit=False, near_target=False))["signals"]
     assert all(s["time"][11:16] != "09:19" for s in body_only)                # the old rule missed it
 
 
@@ -288,41 +295,41 @@ def test_parallel_trades_each_keep_their_own_exits():
     assert t1["stop"] == 989 and t2["stop"] == 990                             # each its own trigger candle low
     assert t1["exit_reason"] == t2["exit_reason"] == "OL target" and t1["exit_price"] == t2["exit_price"] == 1043
     assert t1["qty"] == t2["qty"] == 65 and t1["leg"] != t2["leg"]
-    one = _run(rows, ol.Rules(stop="signal_candle", parallel=False, next_close_exit=False, near_target=False))
+    one = _run(rows, OLD(stop="signal_candle", parallel=False, next_close_exit=False, near_target=False))
     assert one["signals"][1]["status"] == "skipped" and one["signals"][1]["reason"] == "already in a trade"
 
 
 def test_parallel_limit_and_square_off_closes_every_leg():
     rows = OPEN + [("09:17", 990, 1012, 989, 1011), ("09:18", 1012, 1013, 1008, 1010),
                    ("09:19", 1010, 1012, 960, 961), ("09:20", 961, 965, 955, 960)]
-    res = _run(rows, ol.Rules(next_close_exit=False, near_target=False, stop="opposite_level"))
+    res = _run(rows, OLD(next_close_exit=False, near_target=False, stop="opposite_level"))
     assert [s["status"] for s in res["signals"]] == ["entered", "entered"]      # long, then a parallel short
     assert len(res["trades"]) == 2 and {t["direction"] for t in res["trades"]} == {"LONG", "SHORT"}
-    capped = _run(rows, ol.Rules(next_close_exit=False, near_target=False, stop="opposite_level", max_open=1))
+    capped = _run(rows, OLD(next_close_exit=False, near_target=False, stop="opposite_level", max_open=1))
     assert "max 1" in capped["signals"][1]["reason"]
-    opt = ol.simulate(_bars(rows), "NIFTY", ol.Rules(next_close_exit=False, near_target=False, stop="opposite_level"),
+    opt = ol.simulate(_bars(rows), "NIFTY", OLD(next_close_exit=False, near_target=False, stop="opposite_level"),
                       contract="OPT")
     assert opt["signals"][1]["status"] == "skipped"                          # CE and PE can't net in one position
 
 
 # ---------- stop at the signal close (user, 2026-12-05) ----------
 def test_stop_at_the_signal_close_both_sides():
-    r0, r10 = ol.Rules(stop="signal_close", stop_offset=0), ol.Rules(stop="signal_close")
+    r0, r10 = OLD(stop="signal_close", stop_offset=0), OLD(stop="signal_close")
     assert ol.entry_signal(990, 1020, 985, 1016, None, 1000, r0)["stop"] == 1016       # long
     assert ol.entry_signal(1060, 1062, 1030, 1034, None, 1000, r0)["stop"] == 1034     # short
     assert ol.entry_signal(990, 1020, 985, 1016, None, 1000, r10)["stop"] == 1006      # 10 below a buy
     assert ol.entry_signal(1060, 1062, 1030, 1034, None, 1000, r10)["stop"] == 1044    # 10 above a sell
 
 
-def test_default_stop_is_the_deciding_candle_low_or_high_uncapped():
-    assert ol.entry_signal(960, 1020, 958, 1016, None, 1000, ol.Rules())["stop"] == 958   # 58 away, no cap
-    assert ol.entry_signal(1060, 1092, 1030, 1034, None, 1000, ol.Rules())["stop"] == 1092
+def test_candle_stop_is_the_deciding_candle_low_or_high_uncapped():
+    assert ol.entry_signal(960, 1020, 958, 1016, None, 1000, OLD())["stop"] == 958   # 58 away, no cap
+    assert ol.entry_signal(1060, 1092, 1030, 1034, None, 1000, OLD())["stop"] == 1092
 
 
 def test_signal_close_stop_on_touch_loses_almost_nothing():
     # short at 09:21-style: close 980, next candle opens 979.5 and trades back up to 990
     rows = OPEN + [("09:17", 1000, 1001, 979, 980), ("09:18", 979.5, 990, 979, 988)]
-    res = _run(rows, ol.Rules(stop="signal_close", stop_offset=0, next_close_exit=False))
+    res = _run(rows, OLD(stop="signal_close", stop_offset=0, next_close_exit=False))
     t, s = res["trades"][0], res["signals"][0]
     assert t["exit_reason"] == "OL stop" and t["stop"] == 980 and abs(t["points"]) < 1.2      # out at ~980, not 988
     assert s["outcome"] == "wrong" and s["outcome_points"] == 0
@@ -331,7 +338,7 @@ def test_signal_close_stop_on_touch_loses_almost_nothing():
 def test_signal_close_stop_on_a_close():
     rows = OPEN + [("09:17", 1000, 1001, 979, 980), ("09:18", 979.5, 990, 975, 978), ("09:19", 978, 985, 977, 984),
                    ("09:20", 984, 986, 980, 981)]
-    r = ol.Rules(stop="signal_close", stop_offset=0, next_close_exit=False, stop_on="close")
+    r = OLD(stop="signal_close", stop_offset=0, next_close_exit=False, stop_on="close")
     res = _run(rows, r)
     t, s = res["trades"][0], res["signals"][0]
     assert t["exit_reason"] == "OL stop" and t["exit_ts"][11:16] == "09:20"      # 09:19 closed past 980 -> next open
