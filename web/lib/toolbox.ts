@@ -162,9 +162,10 @@ function load() {
     // one-time moves of saved rules onto new defaults; v2 (5 Dec 2026): E1 back to body crosses only
     const ver = Number(localStorage.getItem(`${KEY}.v`) || 0)
     if (ver < 2 && s.trade) s.trade = { ...s.trade, parallel: s.trade.parallel ?? true, cross: "open" }
-    // v3 (5 Dec 2026): the best combo of the 2026 options search becomes the default
-    if (ver < 3 && s.trade) s.trade = { ...s.trade, stop: "opposite_level", stopMax: 0, targetGap: 0, maxTrades: 2, dayLimit: true, entryMax: 20 }
-    localStorage.setItem(`${KEY}.v`, "3")
+    // v4 (6 Dec 2026): the best combo of the 2026 options search becomes the default. (v3 did the same but never
+    // saved the result, so the old rules came back on the next load; v4 saves it below.)
+    if (ver < 4 && s.trade) s.trade = { ...s.trade, stop: "opposite_level", stopMax: 0, targetGap: 0, maxTrades: 2, dayLimit: true, entryMax: 20 }
+    localStorage.setItem(`${KEY}.v`, "4")
     settings = {
       opening: { ...DEFAULTS.opening, ...s.opening },
       chart: { ...DEFAULTS.chart, ...oldStudies, ...s.chart },
@@ -176,6 +177,7 @@ function load() {
         // (the deciding candle's low / high, on touch, no cap)
         ...(s.trade && s.trade.stopOffset === undefined ? { stop: "signal_candle", stopOn: "touch", stopMax: 0 } : {}) },
     }
+    if (ver < 4 && s.trade) localStorage.setItem(KEY, JSON.stringify(settings))   // keep what the migrations changed
   } catch {}
 }
 

@@ -67,7 +67,9 @@ export function renderOpeningLines(ctx: LayerCtx, setups: OpeningSetup[], opts: 
   if (!opts.enabled || !setups.length || !ctx.bars.length) return ""
   const { bars, toX, toY, w, col } = ctx
   const bg = col("--background")
-  const lineCol = col("--level")
+  const lineCol = col("--level")          // 50-point levels and the starting line: solid yellow
+  const bandCol = col("--band")           // ±band zone: blue-grey fill
+  const bandLine = col("--band-line")     // ±band edges: dotted dark blue
   const gridCol = col("--muted-foreground")
   const byDay = new Map<number, Bar[]>()
   for (const b of bars) {
@@ -136,22 +138,23 @@ export function renderOpeningLines(ctx: LayerCtx, setups: OpeningSetup[], opts: 
       if (opts.band && band > 0) {
         const yt = toY(L + band), yb = toY(L - band)
         if (yt != null && yb != null) {
-          out += `<rect x="${x0}" y="${Math.min(yt, yb)}" width="${width}" height="${Math.abs(yb - yt)}" fill="${k === 0 ? lineCol : gridCol}" fill-opacity="${k === 0 ? 0.1 : 0.07}"/>`
+          out += `<rect x="${x0}" y="${Math.min(yt, yb)}" width="${width}" height="${Math.abs(yb - yt)}" fill="${bandCol}" fill-opacity="0.14"/>`
+          for (const yy of [yt, yb]) out += `<line x1="${x0}" x2="${x1}" y1="${yy}" y2="${yy}" stroke="${bandLine}" stroke-width="1" stroke-dasharray="2 3"/>`
           if (opts.bandLabels && Math.abs(yb - yt) >= 22) {
-            const bc = k === 0 ? lineCol : gridCol
-            out += label(lx + (k === 0 ? 190 : 100), Math.min(yt, yb) + 9, `+${band}`, bc, bg, "start", 8)
-            out += label(lx + (k === 0 ? 190 : 100), Math.max(yt, yb) - 2, `−${band}`, bc, bg, "start", 8)
+            out += label(lx + (k === 0 ? 190 : 100), Math.min(yt, yb) + 9, `+${band}`, bandLine, bg, "start", 8)
+            out += label(lx + (k === 0 ? 190 : 100), Math.max(yt, yb) - 2, `−${band}`, bandLine, bg, "start", 8)
           }
         }
       }
       if (k === 0) {
         if (!opts.startLine) continue
-        out += `<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="${lineCol}" stroke-width="1.5"/>`
+        // the starting line: a yellow double line, so it stands out from the other levels
+        for (const dy of [-1.75, 1.75]) out += `<line x1="${x0}" x2="${x1}" y1="${y + dy}" y2="${y + dy}" stroke="${lineCol}" stroke-width="1.25"/>`
         const how = s.source === "low" ? "1st candle low" : "1st candle high"
         if (opts.labels) out += label(lx, y - 5, `Start ${fmt(L)} · ${how}`, lineCol, bg)
       } else {
-        out += `<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="${gridCol}" stroke-width="1" stroke-opacity="0.7" stroke-dasharray="5 4"/>`
-        if (opts.labels) out += label(lx, y - 4, `${k > 0 ? "+" : "−"}${Math.abs(k * step)} · ${fmt(L)}`, gridCol, bg)
+        out += `<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="${lineCol}" stroke-width="1.25"/>`
+        if (opts.labels) out += label(lx, y - 4, `${k > 0 ? "+" : "−"}${Math.abs(k * step)} · ${fmt(L)}`, lineCol, bg)
       }
     }
 
