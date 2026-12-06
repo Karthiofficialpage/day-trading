@@ -14,6 +14,8 @@ The first run installs `uv` (the Python manager) and the npm packages, then buil
 - the engine on http://localhost:8765
 - the web UI on http://localhost:3210 (the production build, `next start`)
 
+- **Market Lab** on http://localhost:8820 (the `market-lab/` app; the first start downloads its data, 5-20 minutes, while the rest is already usable; log in `.run/market-lab.log`)
+
 It then opens your browser. You need Node.js LTS: the script installs it with Homebrew on a Mac or winget on Windows if it's missing. To use different ports, set `ENGINE_PORT` and `WEB_PORT`. For working on the UI with hot reload, run `npm run dev` in `web/` instead.
 
 ## Pages
@@ -32,13 +34,16 @@ It then opens your browser. You need Node.js LTS: the script installs it with Ho
 
 `market-lab/` holds [heysanjeevv/market-lab](https://github.com/heysanjeevv/market-lab) (MIT): an NSE dashboard with Smart Money (every F&O stock's move since the open), a Sector Map, charts with smart-money layers, research notes and a 23-strategy swing backtest. It is a separate Python app with no login: it reads public data (NSE's website, Yahoo Finance, Google News, Wikipedia) from your computer.
 
+`start.command` / `start.sh` / `start.bat` start it with everything else (and set it up on the first run), and closing
+the window or `stop.bat` stops it. To run it on its own:
+
 ```bash
 cd market-lab
-bash install.sh   # once: its own .venv, then ~5 years of daily prices and the backtest (10-20 min)
-bash run.sh       # http://localhost:8820 (MARKET_LAB_PORT changes it)
+bash serve.sh     # sets itself up the first time, then serves http://localhost:8820 (MARKET_LAB_PORT changes it)
+bash install.sh   # refresh its prices and re-run the backtest
 ```
 
-On Windows use `install.bat` and `run.bat`. The **Market Lab** button in the top bar opens it.
+On Windows use `serve.bat` and `install.bat`. The **Market Lab** button in the top bar opens it.
 
 ## Data
 

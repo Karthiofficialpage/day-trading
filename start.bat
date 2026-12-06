@@ -24,6 +24,7 @@ if defined RUNNING_URL (
   )
 )
 if defined RUNNING_URL (
+  call :market
   powershell -NoProfile -Command "try{Invoke-WebRequest -UseBasicParsing http://localhost:%RUN_ENGINE_PORT%/health | Out-Null; exit 0}catch{exit 1}"
   if errorlevel 1 start "nselab engine" /min cmd /c "cd /d "%~dp0engine" && uv run uvicorn nselab.api:app --host 127.0.0.1 --port %RUN_ENGINE_PORT% --log-level warning"
   echo [nselab] Already running. Opening %RUNNING_URL%
@@ -86,9 +87,23 @@ popd
 
 echo [nselab] Starting web UI on http://localhost:%WEB_PORT%
 start "nselab web" /min cmd /c "cd /d "%~dp0web" && npx next start -p %WEB_PORT%"
+call :market
 
 powershell -NoProfile -Command "for($i=0;$i -lt 180;$i++){try{Invoke-WebRequest -UseBasicParsing http://localhost:%WEB_PORT% | Out-Null; break}catch{Start-Sleep 1}}"
 start "" http://localhost:%WEB_PORT%
-echo [nselab] Running at http://localhost:%WEB_PORT%  (engine on %ENGINE_PORT%)
-echo [nselab] To stop: close the two minimized "nselab" windows, or run stop.bat
+echo [nselab] Running at http://localhost:%WEB_PORT%  (engine on %ENGINE_PORT%, Market Lab on http://localhost:8820)
+echo [nselab] To stop: close the minimized "nselab" windows, or run stop.bat
 pause
+exit /b 0
+
+REM Market Lab (market-lab\, a second app) on 8820, the address the top bar links to. The first run downloads
+REM its data (5-20 min) in its own minimized window.
+:market
+powershell -NoProfile -Command "try{Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://localhost:8820/api/status | Out-Null; exit 0}catch{exit 1}"
+if errorlevel 1 (
+  echo [nselab] Starting Market Lab on http://localhost:8820 ^(first run downloads its data: 5-20 min^)
+  start "nselab market" /min cmd /c "cd /d "%~dp0market-lab" && serve.bat"
+) else (
+  echo [nselab] Market Lab is already running on http://localhost:8820
+)
+exit /b 0
