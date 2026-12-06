@@ -71,3 +71,23 @@ def test_deleting_a_day_takes_its_pnl_back_out_of_cash():
     assert practice.trades(day_id) == [] and practice.orders(day_id) == []
     assert all(d["id"] != day_id for d in practice.days())
     assert practice.ledger()[0]["kind"] == "day deleted"
+
+
+def test_orphaned_day_settles_and_a_trade_can_be_deleted():
+    s = _practice_session()
+    cash0 = practice.account()["cash"]
+    day_id = s.practice["day_id"]
+    s.fast_forward("09:30")
+    s.broker.place_order("NIFTY", "BUY", 10)
+    s.fast_forward("10:30")
+    s.broker.place_order("NIFTY", "SELL", 10)
+    s.step()
+    net = practice.trades(day_id)[0]["net"]
+    s.practice = None                                  # the app closed mid-day: the day was never settled
+    practice.settle_orphans()
+    day = next(d for d in practice.days() if d["id"] == day_id)
+    assert day["ended_at"] and abs(practice.account()["cash"] - (cash0 + net)) < 0.01
+    practice.delete_trade(practice.trades(day_id)[0]["id"])
+    assert abs(practice.account()["cash"] - cash0) < 0.01
+    day = next(d for d in practice.days() if d["id"] == day_id)
+    assert day["trades"] == 0 and abs(day["net"]) < 0.01

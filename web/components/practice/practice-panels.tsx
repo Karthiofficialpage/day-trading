@@ -318,8 +318,26 @@ export function JournalDialog({ trade, onClose, onSaved }: { trade: PracticeTrad
 }
 
 /** Practice trades in a table, each with its journal entry. */
-export function TradeJournalTable({ trades, onChange, showDate }: { trades: PracticeTrade[]; onChange: (t: PracticeTrade) => void; showDate?: boolean }) {
+export function TradeJournalTable({ trades, onChange, showDate, onDeleted, runningDayId }: {
+  trades: PracticeTrade[]; onChange: (t: PracticeTrade) => void; showDate?: boolean
+  /** Show a delete button; called after a trade is deleted. */
+  onDeleted?: (t: PracticeTrade) => void
+  /** Trades of the running day can't be deleted until it ends. */
+  runningDayId?: number | null
+}) {
   const [edit, setEdit] = React.useState<PracticeTrade | null>(null)
+  const [del, setDel] = React.useState<PracticeTrade | null>(null)
+  const remove = async () => {
+    if (!del) return
+    try {
+      await api(`/practice/trades/${del.id}`, { method: "DELETE" })
+      toast.success("Trade deleted")
+      onDeleted?.(del)
+    } catch (e) {
+      toast.error(e instanceof ApiError ? e.message : "Could not delete the trade")
+    }
+    setDel(null)
+  }
   return (
     <>
       <Table className="num">
@@ -359,12 +377,36 @@ export function TradeJournalTable({ trades, onChange, showDate }: { trades: Prac
                   </TooltipTrigger>
                   <TooltipContent>Journal: setup, plan, mistake, notes</TooltipContent>
                 </Tooltip>
+                {onDeleted && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span>
+                        <Button size="icon-sm" variant="ghost" disabled={t.day_id === runningDayId} onClick={() => setDel(t)} aria-label="Delete this trade"><Trash2 /></Button>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>{t.day_id === runningDayId ? "End the day first to delete its trades" : "Delete this trade"}</TooltipContent>
+                  </Tooltip>
+                )}
               </TableCell>
             </TableRow>
           ))}
         </TableBody>
       </Table>
       <JournalDialog trade={edit} onClose={() => setEdit(null)} onSaved={onChange} />
+      <AlertDialog open={!!del} onOpenChange={(o) => !o && setDel(null)}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Delete this trade?</AlertDialogTitle>
+            <AlertDialogDescription>
+              The {del?.direction === "LONG" ? "buy" : "sell"} of {del?.date} {del?.entry_ts.slice(11, 16)} and its notes are removed, and its {signedInr(del?.net)} is taken back out of your cash and that day&apos;s totals. This can&apos;t be undone.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>Keep it</AlertDialogCancel>
+            <AlertDialogAction onClick={remove} variant="destructive">Delete trade</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   )
 }

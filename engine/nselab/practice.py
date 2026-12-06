@@ -170,6 +170,46 @@ def delete_day(day_id: int) -> dict:
         return dict(day)
 
 
+def settle_orphans(live_id: int | None = None) -> list[dict]:
+    """Days left open because the app was closed or restarted mid-day: settle them from their saved trades
+    (anything still open then was never booked, as if squared off at the entry)."""
+    out = []
+    with db() as con:
+        rows = con.execute("SELECT * FROM days WHERE ended_at IS NULL AND id IS NOT ?", (live_id,)).fetchall()
+        for day in rows:
+            t = con.execute("""SELECT COUNT(*) n, COALESCE(SUM(net > 0), 0) w, COALESCE(SUM(gross), 0) g,
+                               COALESCE(SUM(charges), 0) c, COALESCE(SUM(net), 0) net FROM trades WHERE day_id = ?""",
+                            (day["id"],)).fetchone()
+            cash = con.execute("SELECT cash FROM account WHERE id = 1").fetchone()["cash"] + t["net"]
+            con.execute("""UPDATE days SET ended_at = ?, cash_before = ?, cash_after = ?, realized = ?, charges = ?, net = ?,
+                           trades = ?, wins = ? WHERE id = ?""",
+                        (_now(), round(cash - t["net"], 2), round(cash, 2), round(t["g"], 2), round(t["c"], 2),
+                         round(t["net"], 2), t["n"], t["w"], day["id"]))
+            _set_cash(con, cash, "day", t["net"], f"Practice day {day['date']} (settled after the app closed)", day["id"])
+            out.append(dict(day))
+    return out
+
+
+def delete_trade(trade_id: int) -> dict:
+    """Delete one trade of a settled day: its net comes back out of the cash and the day's totals."""
+    with db() as con:
+        t = con.execute("SELECT * FROM trades WHERE id = ?", (trade_id,)).fetchone()
+        if t is None:
+            raise KeyError(trade_id)
+        day = con.execute("SELECT * FROM days WHERE id = ?", (t["day_id"],)).fetchone()
+        if day is not None and not day["ended_at"]:
+            raise ValueError("This trade's day is still running: end or discard the day first.")
+        if day is not None:
+            con.execute("""UPDATE days SET net = net - ?, realized = realized - ?, charges = charges - ?, trades = trades - 1,
+                           wins = wins - ?, cash_after = cash_after - ? WHERE id = ?""",
+                        (t["net"], t["gross"], t["charges"], 1 if t["net"] > 0 else 0, t["net"], day["id"]))
+        cash = con.execute("SELECT cash FROM account WHERE id = 1").fetchone()["cash"]
+        _set_cash(con, cash - t["net"], "trade deleted", -t["net"],
+                  f"Deleted a {t['direction'].lower()} trade of {day['date'] if day else '?'}", t["day_id"])
+        con.execute("DELETE FROM trades WHERE id = ?", (trade_id,))
+        return dict(t)
+
+
 def days() -> list[dict]:
     with db() as con:
         return _rows(con.execute("SELECT * FROM days ORDER BY id DESC"))

@@ -133,10 +133,10 @@ export default function JournalPage() {
             <Card>
               <CardHeader>
                 <CardTitle>Trades</CardTitle>
-                <CardDescription>Click the pencil to log the setup, how well you followed your plan, any mistake and notes.</CardDescription>
+                <CardDescription>Click the pencil to log the setup, how well you followed your plan, any mistake and notes. The bin deletes a trade and takes its P&amp;L back out of your cash.</CardDescription>
               </CardHeader>
               <CardContent>
-                <TradeJournalTable showDate trades={trades} onChange={(x) => {
+                <TradeJournalTable showDate trades={trades} runningDayId={data?.live?.day_id ?? null} onDeleted={() => loadAll()} onChange={(x) => {
                   setTrades((ts) => ts.map((y) => (y.id === x.id ? x : y)))
                   reload()
                 }} />

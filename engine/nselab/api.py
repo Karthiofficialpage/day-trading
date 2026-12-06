@@ -744,6 +744,7 @@ async def practice_start(body: PracticeStartIn):
             _save_session(old)
         except Exception:
             pass
+    practice.settle_orphans()               # days left open by an app restart
     acct = practice.account()
     if acct["cash"] <= 0:
         raise HTTPException(400, "The practice account has no cash. Add funds or reset it.")
@@ -786,6 +787,7 @@ async def practice_end():
 def practice_account():
     from . import practice
     s = hub.session
+    practice.settle_orphans(s.practice["day_id"] if s and s.practice else None)
     live = None
     if s and s.practice:
         f = s.broker.funds()
@@ -876,6 +878,18 @@ async def practice_delete_day(day_id: int):
     except KeyError:
         raise HTTPException(404, "no such practice day")
     return {"deleted": day_id, "date": day["date"], "account": practice.account()}
+
+
+@app.delete("/practice/trades/{trade_id}")
+def practice_delete_trade(trade_id: int):
+    from . import practice
+    try:
+        t = practice.delete_trade(trade_id)
+    except KeyError:
+        raise HTTPException(404, "no such trade")
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    return {"deleted": trade_id, "net": t["net"], "account": practice.account()}
 
 
 @app.get("/practice/ledger")
