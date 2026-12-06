@@ -3,7 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { CandlestickChart, Moon, Sun } from "lucide-react"
+import { CandlestickChart, ExternalLink, Moon, Sun } from "lucide-react"
 import { useTheme } from "next-themes"
 
 import { Badge } from "@/components/ui/badge"
@@ -78,6 +78,14 @@ export function TopBar() {
       </Tabs>
 
       <div className="flex shrink-0 items-center gap-2">
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button variant="ghost" size="sm" asChild>
+              <a href={process.env.NEXT_PUBLIC_MARKET_LAB_URL || "http://localhost:8820"} target="_blank" rel="noreferrer">Market Lab <ExternalLink /></a>
+            </Button>
+          </TooltipTrigger>
+          <TooltipContent>The Market Lab dashboard (Smart Money, Sector Map, swing backtests) on port 8820. Start it with market-lab/run.sh.</TooltipContent>
+        </Tooltip>
         {tick && clock && (
           <Tooltip>
             <TooltipTrigger asChild>

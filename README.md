@@ -28,6 +28,18 @@ It then opens your browser. You need Node.js LTS: the script installs it with Ho
 | **Compare** | Overlay runs and compare them side by side, or sweep one setting (sessions, timeframe, strategy, target, stop, …). |
 | **Data** | Check what the CSV covers, re-import, or upload a replacement CSV. |
 
+## Market Lab (a second app, port 8820)
+
+`market-lab/` holds [heysanjeevv/market-lab](https://github.com/heysanjeevv/market-lab) (MIT): an NSE dashboard with Smart Money (every F&O stock's move since the open), a Sector Map, charts with smart-money layers, research notes and a 23-strategy swing backtest. It is a separate Python app with no login: it reads public data (NSE's website, Yahoo Finance, Google News, Wikipedia) from your computer.
+
+```bash
+cd market-lab
+bash install.sh   # once: its own .venv, then ~5 years of daily prices and the backtest (10-20 min)
+bash run.sh       # http://localhost:8820 (MARKET_LAB_PORT changes it)
+```
+
+On Windows use `install.bat` and `run.bat`. The **Market Lab** button in the top bar opens it.
+
 ## Data
 
 Put 1-minute CSV files in the `data/` folder and name each one after the instrument, for example `NIFTY 50_minute.csv`.
