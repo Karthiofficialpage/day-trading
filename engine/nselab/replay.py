@@ -67,10 +67,21 @@ class ReplaySession:
         if rules is None:
             self.auto = None
             return
+        if self.auto is not None and self.auto.symbol == symbol and self.auto.r.as_dict() == Rules.from_dict(rules).as_dict():
+            return
+        # Testing mode (user, 2026-12-05): the account follows the rules as if they had run from the
+        # start of this replay, so the orders always match the signals. Go back to the start, switch the
+        # rules on and play the bars again up to the clock. Orders placed by hand this replay are dropped.
+        now, start = self.minute, self.earliest
+        if now > start:
+            self.rewind_to(start)
         t = Trader(self.broker, symbol, Rules.from_dict(rules))
         t.warm(self.history(symbol))   # earlier days too: the previous close and yesterday's value area
-        self.set_rules(rules, symbol)
         self.auto = t
+        self.set_rules(rules, symbol)
+        while self.minute < now and not self.finished:
+            self.step()
+        self.events.clear()
 
     # ---------- strategy, live ----------
     def _build_shadow(self, symbol: str = "NIFTY") -> None:

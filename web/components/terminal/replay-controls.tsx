@@ -37,8 +37,9 @@ export function useDataDays() {
 
 export const START_TIMES = ["09:15", "09:30", "10:00", "10:30", "11:15", "12:15", "13:00", "14:15", "15:00"]
 
-export type Contract = "FUT" | "UNITS"
-type ContractInfo = { contract: Contract; display: string; lot_size: number; margin_pct: number; about: string; margin_per_lot?: number }
+export type Contract = "FUT" | "UNITS" | "OPT"
+type ContractInfo = { contract: Contract; display: string; lot_size: number; margin_pct: number; about: string; margin_per_lot?: number; rupees_per_point?: number; premium?: number; option?: string }
+export const contractLabel = (c?: Contract) => (c === "UNITS" ? "units" : c === "OPT" ? "options" : "FUT")
 
 export async function startReplay(date: string, capital: number, keep: boolean, startTime?: string, contract: Contract = "FUT") {
   try {
@@ -76,7 +77,7 @@ export function ReplayStartCard({ embedded, initial, onDone, onResume }: {
   const cur = info.find((c) => c.contract === contract)
   const perLot = cur?.margin_per_lot ?? 0
   const fits = perLot ? Math.floor((+capital * 0.98) / perLot) : null
-  const unit = contract === "FUT" ? "lot" : "unit"
+  const unit = contract === "UNITS" ? "unit" : "lot"
   const card = (
       <Card className={embedded ? "w-full border-0 shadow-none ring-0" : "w-full max-w-md"}>
         <CardHeader>
@@ -117,10 +118,13 @@ export function ReplayStartCard({ embedded, initial, onDone, onResume }: {
             <ToggleGroup type="single" variant="outline" value={contract} onValueChange={(v) => v && setContract(v as Contract)} className="w-full">
               <ToggleGroupItem value="UNITS" className="flex-1">Small size · units</ToggleGroupItem>
               <ToggleGroupItem value="FUT" className="flex-1">Futures · lot 65</ToggleGroupItem>
+              <ToggleGroupItem value="OPT" className="flex-1">Options · 65 qty</ToggleGroupItem>
             </ToggleGroup>
             <p className="text-muted-foreground text-xs">
               {contract === "FUT"
                 ? "1 NIFTY futures lot = 65 × the index, about ₹2 lakh margin. ₹65 a point. The smallest futures order Kite allows."
+                : contract === "OPT"
+                ? `Buys the ATM option (strike rounded to 50${cur?.option ? `, e.g. ${cur.option}` : ""}): a CE on a long signal, a PE on a short. 1 lot = 65 qty, cost = premium × 65 (₹${cur?.premium ?? 100} × 65 = ₹${((cur?.premium ?? 100) * 65).toLocaleString("en-IN")}). There is no option data, so the premium is modelled: ₹${cur?.premium ?? 100} at entry, moving ₹0.5 per index point, no time decay.`
                 : "Single units at the index price with equity intraday rules (5× MIS leverage). ₹1 a point per unit, like trading a NIFTY ETF."}
             </p>
           </div>
@@ -134,8 +138,8 @@ export function ReplayStartCard({ embedded, initial, onDone, onResume }: {
             </ToggleGroup>
             {perLot > 0 && (
               <p className={fits ? "text-muted-foreground text-xs" : "text-loss text-xs"}>
-                1 {unit} needs about ₹{Math.round(perLot).toLocaleString("en-IN")} margin.{" "}
-                {fits ? `This capital fits ${fits} ${unit}${fits > 1 ? "s" : ""} (₹${(fits * (contract === "FUT" ? 65 : 1)).toLocaleString("en-IN")} a point).` : `Not enough for 1 ${unit}: every order would be rejected for insufficient funds.`}
+                1 {unit} needs about ₹{Math.round(perLot).toLocaleString("en-IN")} {contract === "OPT" ? "premium" : "margin"}.{" "}
+                {fits ? `This capital fits ${fits} ${unit}${fits > 1 ? "s" : ""} (₹${(fits * (cur?.rupees_per_point ?? (contract === "FUT" ? 65 : 1))).toLocaleString("en-IN")} a point).` : `Not enough for 1 ${unit}: every order would be rejected for insufficient funds.`}
               </p>
             )}
           </div>
@@ -150,7 +154,7 @@ export function ReplayStartCard({ embedded, initial, onDone, onResume }: {
           </Button>
           {onResume && running && (
             <Button variant="outline" className="w-full" onClick={onResume}>
-              Continue the running replay · {running.date} {running.clock.slice(11, 16)} · ₹{Math.round(running.funds.opening_balance).toLocaleString("en-IN")} {running.contract?.NIFTY?.contract === "UNITS" ? "units" : "FUT"}
+              Continue the running replay · {running.date} {running.clock.slice(11, 16)} · ₹{Math.round(running.funds.opening_balance).toLocaleString("en-IN")} {contractLabel(running.contract?.NIFTY?.contract)}
             </Button>
           )}
         </CardFooter>
@@ -169,7 +173,7 @@ function NewReplayDialog() {
       <Tooltip>
         <TooltipTrigger asChild>
           <DialogTrigger asChild>
-            <Button size="sm" variant="outline"><Wallet className="size-4" /> ₹{Math.round(t.funds.opening_balance).toLocaleString("en-IN")} · {t.contract?.NIFTY?.contract === "UNITS" ? "units" : "FUT"}</Button>
+            <Button size="sm" variant="outline"><Wallet className="size-4" /> ₹{Math.round(t.funds.opening_balance).toLocaleString("en-IN")} · {contractLabel(t.contract?.NIFTY?.contract)}</Button>
           </DialogTrigger>
         </TooltipTrigger>
         <TooltipContent>Capital and contract: start a new replay with different ones</TooltipContent>

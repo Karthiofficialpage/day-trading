@@ -35,7 +35,7 @@ const SESSION_PRESETS: Record<string, string> = {
 type LabForm = {
   symbols: string[]; strategy: string; params: Record<string, number | string | boolean>; timeframe: string
   start: string; end: string; sessions: string; capital: number; sizing: string; sizing_value: number
-  product: string; slippage_pct: number; flat_at_session_end: boolean; name: string; contract: "FUT" | "UNITS"
+  product: string; slippage_pct: number; flat_at_session_end: boolean; name: string; contract: "FUT" | "UNITS" | "OPT"
 }
 
 function Field({ label, children, hint }: { label: React.ReactNode; children: React.ReactNode; hint?: React.ReactNode }) {
@@ -171,7 +171,7 @@ function Lab() {
           <CardHeader>
             <CardTitle>Capital &amp; sizing</CardTitle>
             <CardDescription>
-              {f.contract === "FUT" ? "1 NIFTY futures lot (65) needs about ₹2 lakh margin, ₹65 a point." : "Small size: single units at the index price, 20% margin (about ₹5,200 a unit), ₹1 a point per unit."}
+              {f.contract === "FUT" ? "1 NIFTY futures lot (65) needs about ₹2 lakh margin, ₹65 a point." : f.contract === "OPT" ? "ATM options bought: 65 qty a lot at a modelled ₹100 premium = ₹6,500 a lot, ₹32.5 a point (delta 0.5)." : "Small size: single units at the index price, 20% margin (about ₹5,200 a unit), ₹1 a point per unit."}
             </CardDescription>
           </CardHeader>
           <CardContent className="grid gap-6 sm:grid-cols-3">
@@ -181,6 +181,7 @@ function Lab() {
                 <SelectContent>
                   <SelectItem value="FUT">Futures · lot 65</SelectItem>
                   <SelectItem value="UNITS">Small size · units</SelectItem>
+                  <SelectItem value="OPT">Options · 65 qty</SelectItem>
                 </SelectContent>
               </Select>
             </Field>
@@ -189,13 +190,13 @@ function Lab() {
               <Select value={f.sizing} onValueChange={(v) => set("sizing", v)}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="fixed_qty">{f.contract === "FUT" ? "Fixed lots" : "Fixed units"}</SelectItem>
+                  <SelectItem value="fixed_qty">{f.contract !== "UNITS" ? "Fixed lots" : "Fixed units"}</SelectItem>
                   <SelectItem value="risk_pct">Risk % per trade</SelectItem>
                   <SelectItem value="capital_pct">% capital as margin</SelectItem>
                 </SelectContent>
               </Select>
             </Field>
-            <Field label={f.sizing === "risk_pct" ? "Risk %" : f.sizing === "fixed_qty" ? (f.contract === "FUT" ? "Lots" : "Units") : "Margin %"}>
+            <Field label={f.sizing === "risk_pct" ? "Risk %" : f.sizing === "fixed_qty" ? (f.contract !== "UNITS" ? "Lots" : "Units") : "Margin %"}>
               <Input className="num" type="number" step="0.1" value={f.sizing_value} onChange={(e) => set("sizing_value", +e.target.value)} />
             </Field>
             <Field label="Product">

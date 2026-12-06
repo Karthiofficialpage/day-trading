@@ -65,7 +65,7 @@ export function presetSummary(p: Pick<Preset, "trade" | "opening">) {
     parts.push(`Value area ${v || "(no rules)"} · ${t.vaTarget === "poc" ? "POC target" : "level target"}`)
   }
   if (!parts.length) parts.push("No entries")
-  parts.push(`${t.size === "max" ? "max size" : `${t.lots} lot/unit`} · ${t.maxTrades}/day`)
+  parts.push(`${t.size === "max" ? "max size" : `${t.lots} lot/unit`} · ${t.dayLimit ? `${t.maxTrades}/day` : "no day limit"}`)
   return parts.join(" · ")
 }
 

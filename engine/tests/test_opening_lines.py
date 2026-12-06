@@ -132,7 +132,7 @@ def test_prediction_grading():
     assert live["signals"][0]["outcome"] == "pending" and live["predictions"]["all"]["pending"] == 1
 
 
-WAIT = ol.Rules(stop="points", stop_pts=15, wait_candles=5)
+WAIT = ol.Rules(stop="points", stop_pts=15, wait_candles=5, next_close_exit=False)
 
 
 def test_wait_ignores_early_dip_then_hits_target():
@@ -165,3 +165,60 @@ def test_target_on_close_needs_a_close():
     t = res["trades"][0]
     assert t["exit_reason"] == "OL target" and t["exit_ts"].endswith("09:20:00")
     assert res["signals"][0]["outcome"] == "right" and res["signals"][0]["resolved_at"].endswith("09:19:00")
+
+
+# ---------- next-candle exit (X8) ----------
+SIG = OPEN + [("09:17", 990, 1012, 989, 1011)]   # BUY signal, signal close 1011, entry at 09:18's open
+
+
+def test_next_candle_closing_below_the_signal_close_exits():
+    res = _run(SIG + [("09:18", 1012, 1014, 1000, 1005),   # first candle after the entry closes 1005 < 1011
+                      ("09:19", 1004, 1006, 1001, 1003)])  # market exit at this open
+    t = res["trades"][0]
+    assert t["exit_reason"] == "OL next close" and t["exit_price"] < 1005
+    assert res["signals"][0]["outcome"] == "wrong"
+    off = _run(SIG + [("09:18", 1012, 1014, 1000, 1005), ("09:19", 1004, 1006, 1001, 1003)],
+               ol.Rules(next_close_exit=False))
+    assert off["trades"][0]["exit_reason"] == "open"      # without the rule the trade stays on
+
+
+def test_next_candle_reads_the_trade_candle_size():
+    flat = [(f"09:{m}", 1000, 1001, 999, 1000) for m in (17, 18, 19)]
+    sig5 = [("09:20", 990, 1000, 989, 995), ("09:21", 995, 1000, 994, 999), ("09:22", 999, 1005, 998, 1004),
+            ("09:23", 1004, 1008, 1003, 1007), ("09:24", 1007, 1012, 1006, 1011)]          # 5m: 990 -> 1011
+    nxt = [("09:25", 1012, 1013, 1002, 1003), ("09:26", 1003, 1012, 1002, 1010),             # 1m dip: no exit yet
+           ("09:27", 1010, 1012, 1006, 1008), ("09:28", 1008, 1010, 1006, 1007), ("09:29", 1007, 1009, 1006, 1008),
+           ("09:30", 1008, 1009, 1004, 1005)]                                                  # 5m closes 1008 < 1011
+    res = _run(OPEN + flat + sig5 + nxt, ol.Rules(timeframe=5))
+    t = res["trades"][0]
+    assert t["exit_reason"] == "OL next close" and t["exit_ts"].endswith("09:30:00")
+
+
+def test_no_daily_limit_by_default():
+    assert ol.Rules().max_trades == 0
+
+
+# ---------- options contract ----------
+def test_options_buy_atm_ce_with_premium_times_qty():
+    rows = OPEN + [("09:17", 990, 1012, 989, 1011), ("09:18", 1012, 1030, 1010, 1028), ("09:19", 1028, 1050, 1027, 1048)]
+    poor = ol.simulate(_bars(rows), "NIFTY", R, capital=6_000, contract="OPT")   # 1 lot = 100 × 65 = ₹6,500
+    assert poor["trades"] == [] and "₹6,500" in poor["signals"][0]["reason"]
+    res = ol.simulate(_bars(rows), "NIFTY", R, capital=10_000, contract="OPT")
+    t = res["trades"][0]
+    assert t["qty"] == 65 and t["option"] == "NIFTY 1000 CE" and t["premium_in"] == 100
+    pts = 1045 - t["entry_price"]
+    assert abs(t["premium_out"] - (100 + 0.5 * pts)) < 0.06
+    assert abs(t["gross"] - 0.5 * pts * 65) < 0.5            # ₹32.5 a point for 1 lot at delta 0.5
+    assert 40 < t["charges"] < 70                              # ₹20 brokerage a side + premium-based taxes
+
+
+def test_options_short_signal_buys_a_pe():
+    from nselab.broker.sim import SimBroker
+    b = SimBroker(10_000, contract="OPT")
+    b.mark("NIFTY", 25730)
+    o = b.place_order("NIFTY", "SELL", 65)
+    b.process_bar("NIFTY", pd.Timestamp("2026-03-02 09:20"), 25730, 25735, 25700, 25710)
+    assert o.status == "COMPLETE" and o.meta["option"] == "NIFTY 25750 PE" and o.meta["option_side"] == "BUY"
+    pos = b.positions_view()[0]
+    assert pos["premium_avg"] == 100 and pos["premium_ltp"] > 100   # index fell: the PE gained
+    assert b.funds()["used_margin"] == 6500

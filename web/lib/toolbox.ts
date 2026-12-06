@@ -51,6 +51,8 @@ export type ToolboxSettings = {
     lots: number // lots (futures) or units (small size) per trade
     size: "fixed" | "max" // fixed: `lots` each time · max: as many as the free margin allows
     maxTrades: number
+    dayLimit: boolean // G4: cap entries per day at maxTrades (off: no limit)
+    nextClose: boolean // X8: exit if the candle after the entry closes worse than the signal close
     noRoom: boolean
     onOpposite: "ignore" | "exit" | "reverse"
     entryUntil: string
@@ -92,7 +94,7 @@ export const DEFAULTS: ToolboxSettings = {
   trade: {
     e1: true, zones: true, skipped: false, outcomes: true, cross: "open", timeframe: 1, direction: "both", target: "next_level",
     stop: "opposite_level", stopPts: 15, waitCandles: 5, check: "past_stop", hardStop: "opposite_level", targetFill: "touch",
-    paths: true, stopOrder: "SL-M", fill: "next_open", lots: 1, size: "fixed", maxTrades: 3, noRoom: true,
+    paths: true, stopOrder: "SL-M", fill: "next_open", lots: 1, size: "fixed", maxTrades: 3, dayLimit: false, nextClose: true, noRoom: true,
     onOpposite: "ignore", entryUntil: "15:00",
     va: false, vaLines: true, vaBars: true, vaReject: true, vaAccept: false, vaFailed: true, vaMode: "prev_day", vaTarget: "poc",
     vaTimeframe: 5, vaHold: 2, vaStopBuffer: 2, vaBucket: 5, vaPct: 70,
@@ -167,7 +169,7 @@ export function engineRules(s: ToolboxSettings) {
     step: s.opening.step, band: s.opening.bandPts, entry_e1: t.e1, cross: t.cross, timeframe: t.timeframe,
     direction: t.direction, target: t.target, stop: t.stop, stop_pts: t.stopPts,
     wait_candles: t.stop === "points" ? t.waitCandles : 0, check: t.check, hard_stop: t.hardStop, target_fill: t.targetFill, stop_order: t.stopOrder, fill: t.fill, lots: t.lots, size: t.size,
-    max_trades: t.maxTrades, no_room: t.noRoom, on_opposite: t.onOpposite, entry_until: t.entryUntil,
+    max_trades: t.dayLimit ? t.maxTrades : 0, next_close_exit: t.nextClose, no_room: t.noRoom, on_opposite: t.onOpposite, entry_until: t.entryUntil,
     entry_va: t.va, va_reject: t.vaReject, va_accept: t.vaAccept, va_failed: t.vaFailed, va_profile: t.vaMode, va_target: t.vaTarget,
     va_timeframe: t.vaTimeframe, va_hold: t.vaHold, va_stop_buffer: t.vaStopBuffer, va_bucket: t.vaBucket, va_pct: t.vaPct,
   }

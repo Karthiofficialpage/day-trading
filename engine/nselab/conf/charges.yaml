@@ -22,5 +22,12 @@ futures:                    # index futures (MIS or NRML)
     - { effective_from: "2026-04-01", value: 0.05 }   # Union Budget 2026 increase - verify
   txn_pct: 0.00173
   stamp_buy_pct: 0.002
+options:                    # index options, bought (charges are on the premium)
+  brokerage_flat: 20        # Rs 20 per executed order
+  stt_sell_pct:
+    - { effective_from: "2024-10-01", value: 0.1 }
+    - { effective_from: "2026-04-01", value: 0.15 }   # Union Budget 2026 increase - verify
+  txn_pct: 0.03503
+  stamp_buy_pct: 0.003
 sebi_per_crore: 10
 gst_pct: 18                 # on brokerage + exchange txn charge + SEBI fee

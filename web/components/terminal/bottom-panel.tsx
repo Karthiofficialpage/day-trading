@@ -104,13 +104,17 @@ export function BottomPanel({
               {[...open, ...done].map((o) => (
                 <TableRow key={o.id} className="cursor-pointer" onClick={() => onSelect(o.symbol)}>
                   <TableCell>{time(o.updated_at || o.placed_at)}</TableCell>
-                  <TableCell><SideBadge side={o.side} /></TableCell>
-                  <TableCell className="font-medium">{o.symbol} <span className="text-muted-foreground font-normal">{o.order_type}{o.tag !== "manual" ? ` · ${o.tag}` : ""}</span></TableCell>
+                  <TableCell><SideBadge side={o.option_side ?? o.side} /></TableCell>
+                  <TableCell className="font-medium">{o.option ?? o.symbol} <span className="text-muted-foreground font-normal">{o.order_type}{o.tag !== "manual" ? ` · ${o.tag}` : ""}</span></TableCell>
                   <TableCell>{o.product}</TableCell>
                   <TableCell className="text-right">{o.filled_qty}/{o.qty}</TableCell>
                   <TableCell className="text-right">{o.price ? price(o.price) : "—"}</TableCell>
                   <TableCell className="text-right">{o.trigger ? price(o.trigger) : "—"}</TableCell>
-                  <TableCell className="text-right">{o.avg_price ? price(o.avg_price) : "—"}</TableCell>
+                  <TableCell className="text-right">
+                    {o.option_side && o.premium != null
+                      ? <>{price(o.premium)} <span className="text-muted-foreground text-xs">idx {o.avg_price ? price(o.avg_price) : "—"}</span></>
+                      : o.avg_price ? price(o.avg_price) : "—"}
+                  </TableCell>
                   <TableCell title={o.reason}><StatusBadge s={o.status} />{o.reason && o.status !== "COMPLETE" && <span className="text-muted-foreground ml-2 max-w-60 truncate">{o.reason}</span>}</TableCell>
                   <TableCell className="text-right">
                     {(o.status === "OPEN" || o.status === "TRIGGER PENDING") && (
@@ -142,9 +146,9 @@ export function BottomPanel({
                 <TableRow key={p.symbol + p.product} className={cn("cursor-pointer", !p.qty && "opacity-60")} onClick={() => onSelect(p.symbol)}>
                   <TableCell><Badge variant="outline">{p.product}</Badge></TableCell>
                   <TableCell className="font-medium">{p.display}</TableCell>
-                  <TableCell className={cn("text-right", p.qty > 0 ? "text-buy" : p.qty < 0 ? "text-sell" : "")}>{p.qty}{p.lots != null && p.qty ? ` (${p.lots} lot)` : ""}</TableCell>
-                  <TableCell className="text-right">{price(p.avg_price || null)}</TableCell>
-                  <TableCell className="text-right">{price(p.ltp)}</TableCell>
+                  <TableCell className={cn("text-right", p.option ? "text-buy" : p.qty > 0 ? "text-buy" : p.qty < 0 ? "text-sell" : "")}>{p.option ? Math.abs(p.qty) : p.qty}{p.lots != null && p.qty ? ` (${Math.abs(p.lots)} lot)` : ""}</TableCell>
+                  <TableCell className="text-right">{p.option ? <>{price(p.premium_avg ?? null)} <span className="text-muted-foreground text-xs">idx {price(p.avg_price || null)}</span></> : price(p.avg_price || null)}</TableCell>
+                  <TableCell className="text-right">{p.option ? <>{price(p.premium_ltp ?? null)} <span className="text-muted-foreground text-xs">idx {price(p.ltp)}</span></> : price(p.ltp)}</TableCell>
                   <TableCell className={cn("text-right", pnlClass(p.realized))}>{signedInr(p.realized)}</TableCell>
                   <TableCell className={cn("text-right", pnlClass(p.unrealized))}>{signedInr(p.unrealized)}</TableCell>
                   <TableCell className={cn("text-right font-medium", pnlClass(p.pnl))}>{signedInr(p.pnl)}</TableCell>
@@ -180,11 +184,20 @@ export function BottomPanel({
             <TableBody>
               {(t?.trades ?? []).slice().reverse().map((x, i) => (
                 <TableRow key={i}>
-                  <TableCell className="font-medium">{x.symbol}</TableCell>
-                  <TableCell><SideBadge side={x.direction === "LONG" ? "BUY" : "SELL"} /></TableCell>
+                  <TableCell className="font-medium">{x.option ?? x.symbol}</TableCell>
+                  <TableCell><SideBadge side={x.option || x.direction === "LONG" ? "BUY" : "SELL"} /></TableCell>
                   <TableCell className="text-right">{x.qty}</TableCell>
-                  <TableCell>{time(x.entry_ts)} @ {price(x.entry_price)}</TableCell>
-                  <TableCell>{time(x.exit_ts)} @ {price(x.exit_price)}</TableCell>
+                  {x.option ? (
+                    <>
+                      <TableCell>{time(x.entry_ts)} @ {price(x.premium_in ?? null)} <span className="text-muted-foreground text-xs">idx {price(x.entry_price)}</span></TableCell>
+                      <TableCell>{time(x.exit_ts)} @ {price(x.premium_out ?? null)} <span className="text-muted-foreground text-xs">idx {price(x.exit_price)}</span></TableCell>
+                    </>
+                  ) : (
+                    <>
+                      <TableCell>{time(x.entry_ts)} @ {price(x.entry_price)}</TableCell>
+                      <TableCell>{time(x.exit_ts)} @ {price(x.exit_price)}</TableCell>
+                    </>
+                  )}
                   <TableCell className={cn("text-right", pnlClass(x.gross))}>{signedInr(x.gross)}</TableCell>
                   <TableCell className="text-muted-foreground text-right">{inr(x.charges)}</TableCell>
                   <TableCell className={cn("text-right font-medium", pnlClass(x.net))}>{signedInr(x.net)}</TableCell>

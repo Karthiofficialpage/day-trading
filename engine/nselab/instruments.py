@@ -19,6 +19,10 @@ class Instrument:
     csv_names: tuple[str, ...] = ()   # CSV file name prefixes that map to this symbol
     tick: float = 0.05
     contract: str = "FUT"    # FUT: futures lots · UNITS: single units of the index price, equity MIS rules
+                             # OPT: buy an ATM CE (long) / PE (short), premium modelled from the index
+    point_value: float = 1.0  # rupees per index point per unit of qty (OPT: the option's delta)
+    premium: float = 0.0      # OPT: premium paid per unit at entry
+    strike_step: float = 50.0  # OPT: strikes are this far apart
 
     @property
     def is_index(self) -> bool:
@@ -26,18 +30,38 @@ class Instrument:
 
     @property
     def segment(self) -> str:
+        if self.contract == "OPT":
+            return "options"
         return "futures" if self.is_index else "equity"
+
+    def unit_margin(self, price: float, product: str = "MIS") -> float:
+        """Money one unit of qty blocks: the premium for options, a % of the price otherwise."""
+        if self.contract == "OPT":
+            return self.premium
+        return price * (100.0 if product == "CNC" else self.margin_pct) / 100
+
+    def option_name(self, index_price: float, long_: bool) -> str:
+        strike = round(index_price / self.strike_step) * self.strike_step
+        return f"{self.symbol} {strike:.0f} {'CE' if long_ else 'PE'}"
+
+    def option_premium(self, entry_index: float, index_price: float, long_: bool) -> float:
+        """Modelled premium of the option bought at `entry_index`, now that the index is at `index_price`."""
+        d = 1 if long_ else -1
+        return max(0.05, self.premium + self.point_value * (index_price - entry_index) * d)
 
     @property
     def display(self) -> str:
         if self.contract == "UNITS":
             return f"{self.symbol} units"
+        if self.contract == "OPT":
+            return f"{self.symbol} ATM options"
         return f"{self.symbol} FUT" if self.is_index else self.symbol
 
     def as_dict(self) -> dict:
         return {"symbol": self.symbol, "name": self.name, "kind": self.kind, "lot_size": self.lot_size,
                 "margin_pct": self.margin_pct, "tick": self.tick, "contract": self.contract, "display": self.display,
-                "segment": self.segment}
+                "segment": self.segment, "point_value": self.point_value, "premium": self.premium,
+                "strike_step": self.strike_step}
 
 
 @lru_cache(maxsize=1)
@@ -64,6 +88,7 @@ def get(symbol: str) -> Instrument:
 CONTRACTS = {
     "FUT": "Futures: 1 lot = lot size × index price, futures margin and charges",
     "UNITS": "Small size: single units at the index price (₹1 a point each), equity intraday margin and charges",
+    "OPT": "Options: buy an ATM CE on a long, a PE on a short. 1 lot = 65 qty, cost = premium × qty (₹100 × 65 = ₹6,500)",
 }
 
 
@@ -74,6 +99,10 @@ def contract(symbol: str, code: str = "FUT") -> Instrument:
     if code == "UNITS" and ins.is_index:
         lev = float(yaml.safe_load((CONFIG_DIR / "instruments.yaml").read_text()).get("equity_mis_leverage", 5))
         return replace(ins, kind="equity", lot_size=1, margin_pct=100.0 / lev, contract="UNITS")
+    if code == "OPT" and ins.is_index:
+        o = yaml.safe_load((CONFIG_DIR / "instruments.yaml").read_text()).get("options") or {}
+        return replace(ins, contract="OPT", margin_pct=0.0, point_value=float(o.get("delta", 0.5)),
+                       premium=float(o.get("premium", 100)), strike_step=float(o.get("strike_step", 50)))
     return ins
 
 

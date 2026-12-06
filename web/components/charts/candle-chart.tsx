@@ -654,7 +654,7 @@ export function CandleChart({
       if (st.current.studies.tpo && profiles.current.length) {
         markup += renderProfiles(
           profiles.current,
-          (t) => c.timeScale().logicalToCoordinate(m.timeToLogical(t) as never),
+          (t) => m.timeToX(t),
           (p) => s.priceToCoordinate(p),
           w,
           { fill: col("--muted-foreground"), poc: col("--sell"), va: col("--buy"), ib: col("--chart-3"), text: col("--muted-foreground"), bg: col("--background") },
@@ -666,7 +666,7 @@ export function CandleChart({
         const shown = st.current.studies.fvgAllDays ? fvgs.current : fvgs.current.filter((g) => Math.floor(g.start / DAY) === lastDay)
         markup += renderFvgs(
           shown,
-          (t) => c.timeScale().logicalToCoordinate(m.timeToLogical(t) as never),
+          (t) => m.timeToX(t),
           (p) => s.priceToCoordinate(p),
           w,
           { hideFilled: st.current.studies.fvgHideFilled, bull: col("--profit"), bear: col("--loss"), bg: col("--background") },
@@ -675,7 +675,7 @@ export function CandleChart({
       if (layersRef.current) {
         markup += layersRef.current({
           bars: live.current,
-          toX: (t) => c.timeScale().logicalToCoordinate(m.timeToLogical(t) as never),
+          toX: (t) => m.timeToX(t),
           toY: (p) => s.priceToCoordinate(p),
           w,
           h,

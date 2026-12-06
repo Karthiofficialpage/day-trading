@@ -90,13 +90,15 @@ export function InstrumentPanel({ onTrade }: { onTrade: (side: "BUY" | "SELL") =
         <Card>
           <CardHeader>
             <CardTitle>Contract</CardTitle>
-            <CardDescription>{ins?.contract === "UNITS" ? "Small size: single units at the index price, equity intraday rules, ₹1 a point per unit" : "Traded as NIFTY futures at the index price, ₹65 a point per lot"}</CardDescription>
+            <CardDescription>{ins?.contract === "UNITS" ? "Small size: single units at the index price, equity intraday rules, ₹1 a point per unit"
+              : ins?.contract === "OPT" ? `ATM options: BUY a CE on a long, a PE on a short. 65 qty a lot, cost = premium × qty (₹${ins.premium ?? 100} × 65). Premium modelled, ₹${ins.point_value ?? 0.5} per index point`
+              : "Traded as NIFTY futures at the index price, ₹65 a point per lot"}</CardDescription>
           </CardHeader>
           <CardContent className="grid grid-cols-2 gap-4">
             <Stat k={ins?.contract === "UNITS" ? "Min qty" : "Lot size"} v={ins?.lot_size ?? "—"} />
             <Stat k="Tick" v={ins ? `₹${ins.tick}` : "—"} />
-            <Stat k={ins?.contract === "UNITS" ? "Margin / unit" : "Margin / lot"} v={inr(marginPerLot, 0)} />
-            <Stat k="Margin %" v={ins ? `${ins.margin_pct}%` : "—"} />
+            <Stat k={ins?.contract === "UNITS" ? "Margin / unit" : ins?.contract === "OPT" ? "Premium / lot" : "Margin / lot"} v={inr(ins?.contract === "OPT" ? (ins.premium ?? 0) * ins.lot_size : marginPerLot, 0)} />
+            <Stat k={ins?.contract === "OPT" ? "Premium" : "Margin %"} v={ins ? (ins.contract === "OPT" ? `₹${ins.premium}` : `${ins.margin_pct}%`) : "—"} />
           </CardContent>
         </Card>
 

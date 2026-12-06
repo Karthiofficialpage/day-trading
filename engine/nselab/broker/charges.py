@@ -53,8 +53,8 @@ class Charges:
 
 
 def bucket(segment: str, product: str) -> str:
-    if segment == "futures":
-        return "futures"
+    if segment in ("futures", "options"):
+        return segment
     return "equity_delivery" if product == "CNC" else "equity_intraday"
 
 
@@ -66,6 +66,8 @@ def order_charges(segment: str, product: str, side: str, qty: int, price: float,
     brokerage = min(turnover * _rate(r.get("brokerage_pct"), day) / 100, float(r.get("brokerage_cap", 0) or 0))
     if not r.get("brokerage_cap"):
         brokerage = 0.0
+    if r.get("brokerage_flat"):
+        brokerage = float(r["brokerage_flat"])
     stt_key = "stt_buy_pct" if side == "BUY" else "stt_sell_pct"
     stt = turnover * _rate(r.get(stt_key), day) / 100
     # STT is rounded to the nearest rupee on contract notes

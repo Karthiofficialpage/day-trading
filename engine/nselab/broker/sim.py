@@ -70,6 +70,8 @@ class Order:
             "trigger": self.trigger, "status": self.status, "filled_qty": self.filled_qty,
             "avg_price": round(self.avg_price, 2), "placed_at": _iso(self.placed_at),
             "updated_at": _iso(self.updated_at), "tag": self.tag, "reason": self.reason, "oco": self.oco,
+            "option": self.meta.get("option"), "premium": self.meta.get("premium"),
+            "option_side": self.meta.get("option_side"),
         }
 
 
@@ -98,10 +100,12 @@ class Position:
     sell_value: float = 0.0
     charges: float = 0.0
     ltp: float = 0.0
+    mult: float = 1.0           # rupees per index point per unit (options: delta)
+    option: str | None = None   # options: the CE/PE bought, e.g. "NIFTY 25750 CE"
 
     @property
     def unrealized(self) -> float:
-        return (self.ltp - self.avg_price) * self.qty if self.qty else 0.0
+        return (self.ltp - self.avg_price) * self.qty * self.mult if self.qty else 0.0
 
 
 @dataclass
@@ -184,17 +188,15 @@ class SimBroker:
         tot = 0.0
         for p in self.positions.values():
             if p.qty:
-                ins = self.ins(p.symbol)
-                tot += abs(p.qty) * (p.ltp or p.avg_price) * self.margin_pct(ins, p.product) / 100
+                tot += abs(p.qty) * self.ins(p.symbol).unit_margin(p.avg_price if self.contract == "OPT" else (p.ltp or p.avg_price), p.product)
         return tot
 
     def blocked_margin(self) -> float:
         tot = 0.0
         for o in self.orders.values():
             if o.status in ACTIVE and o.meta.get("opening_qty"):
-                ins = self.ins(o.symbol)
                 px = o.price or o.trigger or self.ltp.get(o.symbol, 0)
-                tot += o.meta["opening_qty"] * px * self.margin_pct(ins, o.product) / 100
+                tot += o.meta["opening_qty"] * self.ins(o.symbol).unit_margin(px, o.product)
         return tot
 
     def unrealized(self) -> float:
@@ -210,7 +212,8 @@ class SimBroker:
     def position(self, symbol: str, product: str = "MIS") -> Position:
         key = (symbol, product)
         if key not in self.positions:
-            self.positions[key] = Position(symbol, product, ltp=self.ltp.get(symbol, 0.0))
+            self.positions[key] = Position(symbol, product, ltp=self.ltp.get(symbol, 0.0),
+                                           mult=self.ins(symbol).point_value)
         return self.positions[key]
 
     def net_qty(self, symbol: str) -> int:
@@ -221,7 +224,7 @@ class SimBroker:
         pos = self.position(symbol, product).qty
         reducible = abs(pos) if (pos > 0 and side == "SELL") or (pos < 0 and side == "BUY") else 0
         opening = max(0, qty - reducible)
-        return opening * price * self.margin_pct(ins, product) / 100
+        return opening * ins.unit_margin(price, product)
 
     # ---------- order API (Kite-like) ----------
     def place_order(self, symbol: str, side: str, qty: int, order_type: str = "MARKET", product: str = "MIS",
@@ -262,6 +265,13 @@ class SimBroker:
             pos = self.position(symbol, product).qty
             reducible = abs(pos) if (pos > 0 and side == "SELL") or (pos < 0 and side == "BUY") else 0
             o.meta["opening_qty"] = max(0, qty - reducible)
+            if ins.contract == "OPT":       # options are only bought: entries BUY a CE/PE, exits SELL it
+                p = self.position(symbol, product)
+                o.meta["option_side"] = "SELL" if reducible else "BUY"
+                if reducible and p.option:
+                    o.meta["option"] = p.option
+                    if price or trigger:
+                        o.meta["premium"] = round_tick(ins.option_premium(p.avg_price, price or trigger, p.qty > 0))
             if need > 0 and need > self.available() + 1e-6:   # exits that only reduce a position need no margin
                 raise OrderError(f"Insufficient funds. Required margin ₹{need:,.2f}, available ₹{self.available():,.2f}")
             o.status = "TRIGGER PENDING" if order_type in ("SL", "SL-M") else "OPEN"
@@ -340,7 +350,19 @@ class SimBroker:
 
     def _fill(self, o: Order, px: float, ts: pd.Timestamp) -> Fill:
         ins = self.ins(o.symbol)
-        ch = order_charges(ins.segment, o.product, o.side, o.qty, px, ts.date())
+        cpx = px
+        if ins.contract == "OPT":
+            p = self.position(o.symbol, o.product)
+            closing = p.qty and (p.qty > 0) != (o.side == "BUY")
+            o.meta["option_side"] = "SELL" if closing else "BUY"
+            if closing:
+                o.meta["option"] = p.option
+                o.meta["premium"] = round_tick(ins.option_premium(p.avg_price, px, p.qty > 0))
+            else:
+                o.meta["option"] = ins.option_name(px, o.side == "BUY")
+                o.meta["premium"] = round_tick(ins.premium)
+            cpx = o.meta["premium"]
+        ch = order_charges(ins.segment, o.product, o.side, o.qty, cpx, ts.date())
         o.status, o.filled_qty, o.avg_price, o.updated_at = "COMPLETE", o.qty, px, ts
         f = Fill(o.id, o.symbol, o.side, o.qty, px, ts, ch, o.tag)
         self.fills.append(f)
@@ -370,11 +392,15 @@ class SimBroker:
         # closing part
         if p.qty and (p.qty > 0) != (signed > 0):
             close_qty = min(abs(p.qty), abs(signed))
-            pnl = (f.price - p.avg_price) * close_qty * (1 if p.qty > 0 else -1)
+            pnl = (f.price - p.avg_price) * close_qty * (1 if p.qty > 0 else -1) * p.mult
+            if p.option:                      # a bought option can lose at most its premium
+                pnl = max(pnl, -self.ins(o.symbol).premium * close_qty)
             p.realized += pnl
             self.realized += pnl
             t = self.open_trades.get(key)
             if t:
+                if "premium" in o.meta:
+                    t.meta["premium_out"] = o.meta["premium"]
                 t._exit_val += close_qty * f.price
                 t._exit_qty += close_qty
                 t.gross += pnl
@@ -384,6 +410,7 @@ class SimBroker:
                 t.charges += f.charges.total * close_qty / f.qty
             if p.qty == 0:
                 p.avg_price = 0.0
+                p.option = None
                 if t:
                     t.exit_ts, t.exit_price = f.ts, t._exit_val / t._exit_qty
                     t.exit_reason = o.tag if o.tag != "manual" else "manual exit"
@@ -395,10 +422,14 @@ class SimBroker:
             new_qty = p.qty + remaining
             p.avg_price = (p.avg_price * abs(p.qty) + f.price * abs(remaining)) / abs(new_qty)
             p.qty = new_qty
+            if o.meta.get("option"):
+                p.option = o.meta["option"]
             t = self.open_trades.get(key)
             if not t:
                 t = Trade(o.symbol, "LONG" if remaining > 0 else "SHORT", 0, f.ts, f.price,
                           entry_tag=o.tag, meta=dict(o.meta.get("trade_meta", {})))
+                if o.meta.get("option"):
+                    t.meta.update(option=o.meta["option"], premium_in=o.meta["premium"])
                 self.open_trades[key] = t
             t._entry_val += abs(remaining) * f.price
             t._entry_qty += abs(remaining)
@@ -453,8 +484,13 @@ class SimBroker:
         for (s, prod), p in self.positions.items():
             if p.qty or p.buy_qty or p.sell_qty:
                 ins = self.ins(s)
+                opt = {}
+                if ins.contract == "OPT" and p.qty and p.option:
+                    opt = {"option": p.option, "premium_avg": round(ins.premium, 2),
+                           "premium_ltp": round_tick(ins.option_premium(p.avg_price, p.ltp, p.qty > 0))}
                 out.append({
-                    "symbol": s, "display": ins.display, "product": prod, "qty": p.qty,
+                    **opt,
+                    "symbol": s, "display": opt.get("option") or ins.display, "product": prod, "qty": p.qty,
                     "lots": p.qty // ins.lot_size if ins.is_index else None,
                     "avg_price": round(p.avg_price, 2), "ltp": round(p.ltp, 2),
                     "realized": round(p.realized, 2), "unrealized": round(p.unrealized, 2),
@@ -475,9 +511,12 @@ def estimate(symbol: str, side: str, qty: int, price: float, product: str, day: 
     ins = instruments.contract(symbol, contract)
     day = day or dt.date.today()
     other = "SELL" if side == "BUY" else "BUY"
-    c1 = order_charges(ins.segment, product, side, qty, price, day)
-    c2 = order_charges(ins.segment, product, other, qty, price, day)
-    mp = 100.0 if product == "CNC" else ins.margin_pct
-    return {"margin": round(qty * price * mp / 100, 2), "value": round(qty * price, 2),
-            "charges_this_order": c1.as_dict(), "charges_round_trip": (c1 + c2).as_dict(),
-            "breakeven_points": round((c1 + c2).total / qty, 2) if qty else 0}
+    px = ins.premium if ins.contract == "OPT" else price     # options: charges are on the premium
+    c1 = order_charges(ins.segment, product, "BUY" if ins.contract == "OPT" else side, qty, px, day)
+    c2 = order_charges(ins.segment, product, "SELL" if ins.contract == "OPT" else other, qty, px, day)
+    out = {"margin": round(qty * ins.unit_margin(price, product), 2), "value": round(qty * px, 2),
+           "charges_this_order": c1.as_dict(), "charges_round_trip": (c1 + c2).as_dict(),
+           "breakeven_points": round((c1 + c2).total / (qty * ins.point_value), 2) if qty else 0}
+    if ins.contract == "OPT":
+        out.update(option=ins.option_name(price, side == "BUY"), premium=ins.premium)
+    return out

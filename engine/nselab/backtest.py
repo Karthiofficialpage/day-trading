@@ -90,15 +90,15 @@ class Backtest:
     def _qty(self, sym: str, price: float, stop_dist: float) -> int:
         ins = self.broker.ins(sym)
         b = self.broker
-        mp = b.margin_pct(ins, self.cfg.product) / 100
+        unit = ins.unit_margin(price, self.cfg.product)       # money one unit blocks (options: premium)
         mode, v = self.cfg.sizing, self.cfg.sizing_value
         if mode == "fixed_qty":
             qty = int(v) * (ins.lot_size if ins.is_index else 1)
         elif mode == "capital_pct":
-            qty = int((b.equity() * v / 100) / (price * mp))
+            qty = int((b.equity() * v / 100) / unit)
         else:  # risk_pct
-            qty = int((b.equity() * v / 100) / max(stop_dist, ins.tick))
-        afford = int(max(b.available(), 0) / (price * mp)) if price > 0 else 0
+            qty = int((b.equity() * v / 100) / (max(stop_dist, ins.tick) * ins.point_value))
+        afford = int(max(b.available(), 0) / unit) if unit > 0 else 0
         if qty > afford:
             self.skipped["margin"] += 1 if afford < ins.lot_size else 0
             qty = afford

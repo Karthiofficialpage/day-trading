@@ -46,7 +46,7 @@ export type Job = {
 export type Instrument = {
   symbol: string; name: string; display: string; kind: "index" | "equity"; lot_size: number
   margin_pct: number; tick: number; has_data: boolean; sources: string[]; synthetic: boolean
-  contract?: "FUT" | "UNITS"
+  contract?: "FUT" | "UNITS" | "OPT"; premium?: number; point_value?: number
 }
 
 export type Bar = { time: number; open: number; high: number; low: number; close: number; volume?: number }
@@ -102,6 +102,7 @@ export type TradeRow = {
   symbol: string; direction: "LONG" | "SHORT"; qty: number; entry_ts: string; entry_price: number
   exit_ts: string; exit_price: number; gross: number; charges: number; net: number; exit_reason: string
   session?: string; session_label?: string; strategy?: string; planned_risk?: number
+  option?: string; premium_in?: number; premium_out?: number // options contract
 }
 
 export type DayDetail = {
@@ -114,12 +115,14 @@ export type Order = {
   id: string; symbol: string; side: "BUY" | "SELL"; qty: number; order_type: string; product: string
   price: number | null; trigger: number | null; status: string; filled_qty: number; avg_price: number
   placed_at: string; updated_at: string | null; tag: string; reason: string; oco: string | null
+  option?: string | null; premium?: number | null; option_side?: "BUY" | "SELL" | null // options contract
 }
 
 export type Position = {
   symbol: string; display: string; product: string; qty: number; lots: number | null; avg_price: number; ltp: number
   realized: number; unrealized: number; pnl: number; charges: number; buy_qty: number; sell_qty: number
   buy_avg: number; sell_avg: number
+  option?: string; premium_avg?: number; premium_ltp?: number // options contract
 }
 
 export type Funds = {
@@ -138,5 +141,5 @@ export type Tick = {
   auto?: Record<string, unknown> | null
   /** Playing backwards, and the earliest minute the replay can go back to. */
   reversing?: boolean; earliest?: number
-  contract?: Record<string, { lot_size: number; margin_pct: number; kind: "index" | "equity"; display: string; contract: "FUT" | "UNITS" }>
+  contract?: Record<string, { lot_size: number; margin_pct: number; kind: "index" | "equity"; display: string; contract: "FUT" | "UNITS" | "OPT"; point_value?: number; premium?: number }>
 }

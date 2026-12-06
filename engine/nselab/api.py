@@ -220,8 +220,10 @@ def contracts(symbol: str, price: float | None = None):
         ins = instruments.contract(symbol, code)
         d = ins.as_dict() | {"about": about}
         if price:
-            d["margin_per_lot"] = round(price * ins.lot_size * ins.margin_pct / 100, 2)
-            d["rupees_per_point"] = ins.lot_size
+            d["margin_per_lot"] = round(ins.unit_margin(price) * ins.lot_size, 2)
+            d["rupees_per_point"] = round(ins.lot_size * ins.point_value, 2)
+            if ins.contract == "OPT":
+                d["option"] = ins.option_name(price, True)
         out.append(d)
     return out
 
@@ -550,7 +552,7 @@ class ReplayStartIn(BaseModel):
     keep_account: bool = False
     speed: float = 60
     start_time: str | None = None   # "HH:MM": bar replay starts here (earlier bars are history)
-    contract: str = "FUT"           # FUT (lots) | UNITS (single units, small accounts)
+    contract: str = "FUT"           # FUT (lots) | UNITS (single units, small accounts) | OPT (ATM options)
 
 
 @app.post("/replay/start")

@@ -107,8 +107,20 @@ export class Mapper {
     return t[i] + (l - i) * (t[i + 1] - t[i])
   }
 
+  /** Pixel x of a time. Times between two candles (a 1-minute signal on a 3-minute chart) land between them:
+   * the chart's logicalToCoordinate only places whole candle indexes and returns 0 for a fractional one. */
+  timeToX(time: number): number | null {
+    const ts = this.chart.timeScale()
+    const l = this.timeToLogical(time)
+    const i = Math.floor(l)
+    const x0 = ts.logicalToCoordinate(i as Logical)
+    if (x0 == null || l === i) return x0
+    const x1 = ts.logicalToCoordinate((i + 1) as Logical)
+    return x1 == null ? x0 : x0 + (l - i) * (x1 - x0)
+  }
+
   toPx(p: Point): Px | null {
-    const x = this.chart.timeScale().logicalToCoordinate(this.timeToLogical(p.time) as Logical)
+    const x = this.timeToX(p.time)
     const y = this.series.priceToCoordinate(p.price)
     return x == null || y == null ? null : { x, y }
   }

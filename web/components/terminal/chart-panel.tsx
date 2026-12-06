@@ -218,7 +218,7 @@ export function ChartPanel({ symbol }: { symbol: string }) {
       <div className="flex items-center gap-3 border-b px-4 py-2">
         <div className="flex items-baseline gap-2">
           <span className="font-semibold">NIFTY 50</span>
-          <Badge variant="secondary">{ins?.contract === "UNITS" ? "Units · ₹1/pt" : `FUT · lot ${ins?.lot_size ?? 65}`}</Badge>
+          <Badge variant="secondary">{ins?.contract === "UNITS" ? "Units · ₹1/pt" : ins?.contract === "OPT" ? `Options · ${ins.lot_size} qty × ₹${ins.premium}` : `FUT · lot ${ins?.lot_size ?? 65}`}</Badge>
           {q && (
             <span className={cn("num text-sm", pnlClass(q.change))}>
               {price(q.ltp)} <span className="text-xs">{pct(q.change_pct)}</span>

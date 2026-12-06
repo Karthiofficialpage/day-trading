@@ -47,3 +47,17 @@ def test_rewind_limits_and_jump_back_to_start():
     assert s.minute == 9 * 60 + 15
     t = s.tick(False)
     assert t["earliest"] == 9 * 60 + 15 and t["reversing"] is False
+
+
+def test_changing_rules_reruns_the_day_so_orders_match_signals():
+    s = _session()
+    s.fast_forward("11:00")
+    s.broker.place_order("NIFTY", "BUY", 1)          # a hand-placed order is dropped by the re-run
+    s.set_auto({"timeframe": 1})
+    assert s.minute == 11 * 60
+    assert all(o.tag != "manual" for o in s.broker.orders.values())
+    auto = [(x["closed_at"], x["status"]) for x in s.auto.signals]
+    shadow = [(x["closed_at"], x["status"]) for x in s.shadow.signals]
+    assert auto == shadow
+    s.set_auto({"timeframe": 5})                       # new rules: same clock, signals and orders follow
+    assert s.minute == 11 * 60 and s.auto.r.timeframe == 5 and s.shadow.r.timeframe == 5

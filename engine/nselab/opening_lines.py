@@ -97,12 +97,15 @@ def zone(close: float, start: float, step: float = 50, band: float = 15) -> int 
 #   3. Session gate   (backtests) entries only inside the chosen session windows; optional flat at session end.
 #   4. Position gate  one position at a time. A new signal while in a trade follows `on_opposite`:
 #                     ignore it, exit, or exit and reverse. A same-direction signal is always ignored.
-#   5. Day limit      at most `max_trades` entries per day.
+#   5. Day limit      at most `max_trades` entries per day (0, the default, = no limit).
 #   6. No room        skip when the close is already at or past the target (or the stop).
 # Exits are resting orders, like an algo on Kite Connect places them right after the entry fills:
 #   target  LIMIT at the next level in the trade's direction
 #   stop    SL-M (or SL with a buffer) at the level on the other side
 # The two are linked one-cancels-other. If a single candle touches both, the stop is assumed first.
+#   next close (user's rule, 2026-12-05) the first candle after the entry, on the trade's own candle size
+#                   (5m for a 5-minute trade), must not close worse than the signal candle's close: a long
+#                   exits if it closes lower, a short if it closes higher. MARKET exit at the next open.
 #
 # Fills (how Kite would execute it):
 #   A candle's close is only known once the candle has finished, so the order goes in after the close
@@ -115,6 +118,7 @@ from .instruments import round_tick  # noqa: E402
 from .value_area import ValueArea, profile  # noqa: E402
 
 TAG_ENTRY, TAG_TARGET, TAG_STOP, TAG_CHECK = "OL entry", "OL target", "OL stop", "OL check"
+TAG_NEXT = "OL next close"   # the candle after the entry closed on the wrong side of the signal close
 
 
 def _hm(s: str) -> int:
@@ -152,6 +156,8 @@ class Rules:
     wait_candles: int = 0          # points stop: give the trade this many candles before the stop counts
     check: str = "past_stop"       # at the last waiting candle's close, exit if it is: past_stop | not_in_profit
     hard_stop: str = "opposite_level"  # safety stop while waiting: opposite_level | none
+    next_close_exit: bool = True   # exit at market if the first candle after the entry closes worse than the signal
+                                   # candle's close (long: lower, short: higher), read on the trade's own candle size
     stop_order: str = "SL-M"       # SL-M | SL
     sl_buffer: float = 5.0         # SL limit price this far past the trigger
     # execution
@@ -160,7 +166,7 @@ class Rules:
     size: str = "fixed"            # fixed: `lots` each time | max: as many as the free margin allows
     product: str = "MIS"
     # gates
-    max_trades: int = 3
+    max_trades: int = 0            # 0 = no daily limit (user, 2026-12-05: off for now)
     no_room: bool = True
     on_opposite: str = "ignore"    # ignore | exit | reverse
     entry_from: str = "09:17"
@@ -302,6 +308,7 @@ class Trader:
             si = session_index(self.sessions, close_min - 1)
             if si is not None and close_min >= self.sessions[si].end:
                 b.square_off(self.symbol, b.now, c, reason="session end", products=(self.r.product,))
+        self._next_close(ts, close_min, c)
         # evaluate on the close of each `timeframe` candle
         if (close_min - OPEN_MIN) % self.r.timeframe == 0:
             to, th, tl, tc = self._chunk(self.r.timeframe)
@@ -351,6 +358,21 @@ class Trader:
             self.b.place_order(self.symbol, "SELL" if pos > 0 else "BUY", abs(pos), "MARKET", self.r.product, tag=tag)
         if a:
             a["done"] = True
+
+    def _next_close(self, ts, close_min: int, c: float) -> None:
+        """Next-candle exit: the first full candle after the entry must not close worse than the signal close."""
+        a = self.active
+        if not a or a.get("done") or a["next_checked"] or a.get("signal_close") is None:
+            return
+        if not self._pos():
+            return
+        tf = a["tf"]
+        if (close_min - OPEN_MIN) % tf or ts + pd.Timedelta(minutes=1) <= a["since"]:
+            return
+        a["next_checked"] = True
+        d = 1 if a["long"] else -1
+        if (c - a["signal_close"]) * d < 0:
+            self._exit_market(TAG_NEXT, "next candle closed against the signal close")
 
     def _manage(self, close: float) -> None:
         a, r = self.active, self.r
@@ -406,7 +428,7 @@ class Trader:
             b.square_off(self.symbol, b.now, bar[3], reason="opposite signal", products=(r.product,))
             if r.on_opposite == "exit":
                 return self._log(sig, "exit only", reason="closed the open trade")
-        if self.trades_today >= r.max_trades:                             # 5. day limit
+        if r.max_trades and self.trades_today >= r.max_trades:            # 5. day limit (0 = no limit)
             return self._log(sig, "skipped", reason=f"max {r.max_trades} trades a day")
         c = bar[3]
         if r.no_room:                                                     # 6. no room
@@ -416,7 +438,7 @@ class Trader:
             if (want > 0 and c <= sig["stop"]) or (want < 0 and c >= sig["stop"]):
                 return self._log(sig, "skipped", reason="close already past the stop")
         ins = b.ins(self.symbol)
-        per_lot = c * self.lot * b.margin_pct(ins, r.product) / 100
+        per_lot = ins.unit_margin(c, r.product) * self.lot      # options: premium × lot qty
         # keep ~2% free for slippage and charges, as Kite blocks a little extra on market orders
         afford = int(max(b.available(), 0) * 0.98 // per_lot) if per_lot else 0
         lots = afford if r.size == "max" else max(1, r.lots)
@@ -430,7 +452,7 @@ class Trader:
         if o.status == "REJECTED":
             return self._log(sig, "rejected", reason=o.reason)
         self.trades_today += 1
-        self.pending = {"order": o.id, **sig}
+        self.pending = {"order": o.id, **sig, "tf": tf}
         self._log(sig, "entered", order_id=o.id)
         if r.fill == "signal_close":
             f = b._fill(o, round_tick(c), b.now)
@@ -481,7 +503,9 @@ class Trader:
             ot.meta["stop"] = stop                                      # the real stop, from the fill
             ot.meta["hard_stop"] = p.get("hard_stop") if waiting else None
         self.active = {"long": long_, "entry": f.price, "qty": f.qty, "stop": stop, "target": p["target"],
-                       "candles": 0, "checked": not waiting, "done": False}
+                       "candles": 0, "checked": not waiting, "done": False,
+                       "signal_close": p.get("close"), "tf": p.get("tf", r.timeframe), "since": f.ts,
+                       "next_checked": not r.next_close_exit}
         first_stop = p.get("hard_stop") if waiting else stop          # while waiting only the safety stop rests
         self._rest_exits(first_stop, p["target"] if r.target_fill == "touch" else None, f.qty, long_)
 
@@ -501,7 +525,9 @@ def trades_view(b, symbol: str, last_close: float | None, day=None) -> list[dict
             d = 1 if x["direction"] == "LONG" else -1
             x.update({"exit_ts": None, "exit_price": round(last_close, 2), "exit_reason": "open",
                       "points": round((last_close - x["entry_price"]) * d, 2),
-                      "gross": round((last_close - x["entry_price"]) * d * x["qty"], 2)})
+                      "gross": round((last_close - x["entry_price"]) * d * x["qty"] * b.ins(symbol).point_value, 2)})
+            if x.get("premium_in") is not None:
+                x["premium_out"] = round_tick(b.ins(symbol).option_premium(x["entry_price"], last_close, d > 0))
             x["net"] = round(x["gross"] - x["charges"], 2)
             out.append(x)
     return out
@@ -534,7 +560,8 @@ def simulate(df: pd.DataFrame, symbol: str, rules: Rules, capital: float = 1e9, 
 # Every signal predicts "price goes to the target before the stop". We check that from the signal
 # candle's close, minute by minute, for the rest of the day, whether or not a trade was taken:
 #   right    the target was reached first
-#   wrong    the stop was reached first (or both inside one candle: we assume the stop, as for trades)
+#   wrong    the stop was reached first (or both inside one candle: we assume the stop, as for trades), or
+#            with next_close_exit the first candle after the signal closed worse than the signal close
 #   open     neither by the square-off time; points = where price stood then
 #   pending  the day isn't over yet (live replay)
 # Also: best move in our favour (MFE), worst move against us (MAE) and minutes to the result.
@@ -557,6 +584,8 @@ def grade(signals: list[dict], df: pd.DataFrame, rules: Rules, live: bool = Fals
         waiting = rules.stop == "points" and rules.wait_candles > 0 and s.get("rule", "E1") == "E1"
         live_stop = s.get("hard_stop") if waiting else stop       # what can stop us out right now
         candles, checked = 0, not waiting
+        next_tf = rules.va_timeframe if str(s.get("rule", "E1")).startswith("V") else rules.timeframe
+        next_done = not rules.next_close_exit
         mfe = mae = 0.0
         outcome, at, pts = None, None, 0.0
         for row in g.itertuples(index=False):
@@ -571,6 +600,11 @@ def grade(signals: list[dict], df: pd.DataFrame, rules: Rules, live: bool = Fals
             if hit_tgt:
                 outcome, at, pts = "right", row.ts, abs(tgt - ref)
                 break
+            if not next_done and (row.ts.hour * 60 + row.ts.minute + 1 - OPEN_MIN) % next_tf == 0:
+                next_done = True                 # next-candle exit: the first candle after the signal
+                if (row.close - ref) * d < 0:
+                    outcome, at, pts = "wrong", row.ts, (row.close - ref) * d
+                    break
             if (row.ts.hour * 60 + row.ts.minute + 1 - OPEN_MIN) % rules.timeframe == 0:   # a candle closed
                 candles += 1
                 if tgt is not None and rules.target_fill == "close" and (row.close - tgt) * d >= 0:

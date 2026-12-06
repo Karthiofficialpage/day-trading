@@ -174,6 +174,10 @@ function RuleSettings({ disabled }: { disabled: boolean }) {
                       items={[["opposite_level", "Opposite level"], ["none", "None"]]} />
                   </>
                 )}
+                <Field orientation="horizontal">
+                  <FieldLabel htmlFor="rs-next" className="font-normal">Exit if the next candle closes against the signal close</FieldLabel>
+                  <Switch id="rs-next" checked={t.nextClose} onCheckedChange={tr("nextClose")} />
+                </Field>
                 <Choice id="rs-so" label="Stop order" value={t.stopOrder} onChange={tr("stopOrder")} items={[["SL-M", "SL-M (market once triggered)"], ["SL", "SL (limit 5 pts past trigger)"]]} />
               </FieldSet>
               <FieldSeparator />
@@ -187,8 +191,12 @@ function RuleSettings({ disabled }: { disabled: boolean }) {
                   items={[["fixed", "Fixed lots / units"], ["max", "As many as the free margin allows"]]} />
                 <div className="grid grid-cols-2 gap-3">
                   <Num id="rs-lots" label={t.size === "max" ? "Lots / units (unused)" : "Lots / units"} value={t.lots} min={1} max={10000} onChange={tr("lots")} />
-                  <Num id="rs-max" label="Max trades / day" value={t.maxTrades} min={1} max={50} onChange={tr("maxTrades")} />
+                  {t.dayLimit && <Num id="rs-max" label="Max trades / day" value={t.maxTrades} min={1} max={50} onChange={tr("maxTrades")} />}
                 </div>
+                <Field orientation="horizontal">
+                  <FieldLabel htmlFor="rs-daylimit" className="font-normal">Day limit (G4): cap trades per day</FieldLabel>
+                  <Switch id="rs-daylimit" checked={t.dayLimit} onCheckedChange={tr("dayLimit")} />
+                </Field>
                 <Choice id="rs-opp" label="Opposite signal while in a trade" value={t.onOpposite} onChange={tr("onOpposite")}
                   items={[["ignore", "Ignore it"], ["exit", "Exit the trade"], ["reverse", "Exit and reverse"]]} />
                 <Choice id="rs-until" label="No new entries after" value={t.entryUntil} onChange={tr("entryUntil")}
