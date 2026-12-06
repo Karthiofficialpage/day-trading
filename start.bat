@@ -12,6 +12,17 @@ if defined RUN_WEB_PORT (
   tasklist /FI "WINDOWTITLE eq nselab web*" 2>nul | find /i "cmd.exe" >nul
   if not errorlevel 1 set RUNNING_URL=http://localhost:%RUN_WEB_PORT%
 )
+REM Running, but the code changed since its build? Stop it and start again with a fresh build.
+if defined RUNNING_URL (
+  node web\scripts\build-if-needed.mjs %RUN_ENGINE_PORT% --check
+  if errorlevel 10 (
+    echo [nselab] Restarting with a fresh build ...
+    taskkill /FI "WINDOWTITLE eq nselab engine*" /T /F >nul 2>nul
+    taskkill /FI "WINDOWTITLE eq nselab web*" /T /F >nul 2>nul
+    set RUNNING_URL=
+    timeout /t 2 /nobreak >nul
+  )
+)
 if defined RUNNING_URL (
   powershell -NoProfile -Command "try{Invoke-WebRequest -UseBasicParsing http://localhost:%RUN_ENGINE_PORT%/health | Out-Null; exit 0}catch{exit 1}"
   if errorlevel 1 start "nselab engine" /min cmd /c "cd /d "%~dp0engine" && uv run uvicorn nselab.api:app --host 127.0.0.1 --port %RUN_ENGINE_PORT% --log-level warning"
@@ -53,11 +64,16 @@ pushd engine
 call uv sync --quiet || (echo uv sync failed & pause & exit /b 1)
 popd
 
-if not exist web\node_modules (
+REM Web packages: install on the first run and whenever package.json changed since the last install.
+set NEED_NPM=
+if not exist web\node_modules set NEED_NPM=1
+if not defined NEED_NPM powershell -NoProfile -Command "if((Get-Item web\package.json).LastWriteTime -gt (Get-Item web\node_modules).LastWriteTime){exit 1}" || set NEED_NPM=1
+if defined NEED_NPM (
   echo [nselab] Web dependencies ^(first run takes a minute^) ...
   pushd web
   call npm install --no-audit --no-fund || (echo npm install failed & pause & exit /b 1)
   popd
+  powershell -NoProfile -Command "(Get-Item web\node_modules).LastWriteTime=Get-Date"
 )
 
 (echo set RUN_ENGINE_PORT=%ENGINE_PORT%& echo set RUN_WEB_PORT=%WEB_PORT%) > .run\ports.bat

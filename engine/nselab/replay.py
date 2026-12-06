@@ -3,6 +3,7 @@ through the simulated broker (Kite-style screen in the web UI)."""
 from __future__ import annotations
 
 import asyncio
+import copy
 import datetime as dt
 
 import pandas as pd
@@ -56,6 +57,8 @@ class ReplaySession:
         self.rules: dict = {}             # the chart's strategy rules
         self.shadow = None                # the same rules running live, without touching the account
         self.saved_n = 0                  # trades already saved to Results
+        self.snaps: dict[int, tuple] = {}   # minute -> state just before that bar played (for going back)
+        self.reversing = False            # playing backwards
         self._build_shadow()
 
     def set_auto(self, rules: dict | None, symbol: str = "NIFTY") -> None:
@@ -112,11 +115,42 @@ class ReplaySession:
     def finished(self) -> bool:
         return self.minute >= CLOSE_MIN
 
+    # ---------- going back (media-player style) ----------
+    def _snap(self) -> None:
+        """Remember the account and strategy state before the bar at self.minute plays."""
+        self.snaps[self.minute] = copy.deepcopy((self.broker, self.auto, self.shadow, self.hi, self.lo, self.rules)) + \
+            (len(self.equity_ts),)
+
+    @property
+    def earliest(self) -> int:
+        """The furthest back the replay can go today."""
+        return min(self.snaps) if self.snaps else self.minute
+
+    def rewind_to(self, minute: int) -> dict:
+        """Go back to the moment before bar `minute` played: orders, fills, positions and P&L after it are
+        undone, as if the replay had been paused there."""
+        target = max(self.earliest, min(minute, self.minute))
+        if target < self.minute and target in self.snaps:
+            b, auto, shadow, hi, lo, rules, n = copy.deepcopy(self.snaps[target])
+            b.on_event = lambda kind, p: self.events.append({"kind": kind, **p})
+            self.broker, self.auto, self.shadow, self.hi, self.lo, self.rules = b, auto, shadow, hi, lo, rules
+            del self.equity_ts[n:], self.equity_val[n:]
+            self.minute = target
+            self.broker.now = self.ts(target)
+            self.snaps = {m: v for m, v in self.snaps.items() if m <= target}
+            self.saved_n = min(self.saved_n, len(self.broker.trades))
+        self.events.clear()
+        return self.tick(False)
+
+    def back(self, n: int = 1) -> dict:
+        return self.rewind_to(self.minute - max(1, n))
+
     def step(self) -> dict:
         """Play one 1-minute bar for every symbol."""
         if self.finished:
             self.playing = False
             return self.tick(True)
+        self._snap()
         ts = self.ts(self.minute)
         b = self.broker
         b.now = ts
@@ -172,6 +206,7 @@ class ReplaySession:
         ev, self.events = self.events, []
         return {"type": "tick", "date": self.day.isoformat(), "clock": self.ts(self.minute).isoformat(),
                 "minute": self.minute, "finished": self.finished or finished, "playing": self.playing,
+                "reversing": self.reversing, "earliest": self.earliest,
                 "speed": self.speed, "bars": new_bars or {}, "quotes": self.quotes(), "events": ev,
                 "orders": self.broker.orders_view(), "positions": self.broker.positions_view(),
                 "funds": self.broker.funds(), "trades": [t.as_dict() for t in self.broker.trades],
@@ -196,6 +231,7 @@ class ReplayHub:
         self.session: ReplaySession | None = None
         self.clients: set = set()
         self.task: asyncio.Task | None = None
+        self.rtask: asyncio.Task | None = None
 
     async def broadcast(self, msg: dict) -> None:
         dead = []
@@ -215,15 +251,36 @@ class ReplayHub:
             self.session.playing = False
             await self.broadcast(self.session.tick(self.session.finished))
 
+    async def _reverse(self) -> None:
+        s = self.session
+        while s and s is self.session and s.reversing and s.minute > s.earliest:
+            await self.broadcast(s.back(1))
+            await asyncio.sleep(max(60.0 / s.speed, 0.02))
+        if s:
+            s.reversing = False
+            if s is self.session:
+                await self.broadcast(s.tick(s.finished))
+
     def play(self) -> None:
         if self.session and not self.session.finished:
+            self.session.reversing = False
             self.session.playing = True
             if not self.task or self.task.done():
                 self.task = asyncio.create_task(self._loop())
 
+    def play_back(self) -> None:
+        """Play backwards, a minute at a time at the replay speed, until paused or the start."""
+        s = self.session
+        if s and s.minute > s.earliest:
+            s.playing = False
+            s.reversing = True
+            if not self.rtask or self.rtask.done():
+                self.rtask = asyncio.create_task(self._reverse())
+
     def pause(self) -> None:
         if self.session:
             self.session.playing = False
+            self.session.reversing = False
 
 
 hub = ReplayHub()

@@ -3,7 +3,7 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
-import { ChevronLeft, ChevronRight, FastForward, Pause, Play, Save, Scissors, SkipForward, StepForward, Wallet } from "lucide-react"
+import { ChevronLeft, ChevronRight, FastForward, Pause, Play, Save, Scissors, SkipBack, SkipForward, StepBack, StepForward, Wallet } from "lucide-react"
 import { toast } from "sonner"
 
 import { DatePicker } from "@/components/date-picker"
@@ -222,17 +222,20 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
     setKeepState(v)
   }
   const playingRef = React.useRef(false)
-  const isPlaying = !!t?.playing
+  const isPlaying = !!t?.playing || !!t?.reversing
   React.useEffect(() => {
     playingRef.current = isPlaying
   }, [isPlaying])
-  // keyboard like TradingView: Shift+→ forward one bar, Shift+↓ play/pause
+  // keyboard like TradingView: Shift+→ forward one bar, Shift+← back one bar, Shift+↓ play/pause
   React.useEffect(() => {
     const k = (e: KeyboardEvent) => {
       if (!e.shiftKey || (e.target as HTMLElement).closest("input, textarea, [contenteditable]")) return
       if (e.key === "ArrowRight") {
         e.preventDefault()
         send({ cmd: "step" })
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault()
+        send({ cmd: "back", n: 1 })
       } else if (e.key === "ArrowDown") {
         e.preventDefault()
         send({ cmd: playingRef.current ? "pause" : "play" })
@@ -247,6 +250,8 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
   const next = days.find((d) => d > t.date)
   const prev = [...days].reverse().find((d) => d < t.date)
   const contract = t.contract?.NIFTY?.contract
+  const earliest = t.earliest ?? t.minute
+  const atStart = t.minute <= earliest
   const goto = (d: string) => startReplay(d, t.funds.opening_balance, keep, undefined, contract)
 
   return (
@@ -285,6 +290,36 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
           <TooltipContent side="top">Click a candle to replay the market from that moment · Esc to cancel</TooltipContent>
         </Tooltip>
         <Separator orientation="vertical" className="mx-1 data-[orientation=vertical]:h-5" />
+        <ToggleGroup type="single" variant="outline" size="sm" value="" onValueChange={(v) => v && send({ cmd: "back", n: Number(v) })} disabled={atStart}>
+          {[["60", "−1h"], ["30", "−30m"], ["15", "−15m"], ["5", "−5m"]].map(([n, l]) => (
+            <Tooltip key={n}>
+              <TooltipTrigger asChild><ToggleGroupItem value={n}>{l}</ToggleGroupItem></TooltipTrigger>
+              <TooltipContent side="top">Go back {n} minutes (trades in them are undone)</TooltipContent>
+            </Tooltip>
+          ))}
+        </ToggleGroup>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button size="icon" variant="ghost" disabled={atStart} onClick={() => send({ cmd: "start" })} aria-label="Back to the start"><SkipBack /></Button>
+          </TooltipTrigger>
+          <TooltipContent side="top">Back to the start of the day</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            <Button size="icon" variant="outline" disabled={atStart} onClick={() => send({ cmd: "back", n: 1 })} aria-label="Back one bar"><StepBack /></Button>
+          </TooltipTrigger>
+          <TooltipContent side="top">Back one minute · Shift+←</TooltipContent>
+        </Tooltip>
+        <Tooltip>
+          <TooltipTrigger asChild>
+            {t.reversing ? (
+              <Button size="icon" variant="secondary" onClick={() => send({ cmd: "pause" })} aria-label="Pause rewind"><Pause /></Button>
+            ) : (
+              <Button size="icon" variant="outline" disabled={atStart} onClick={() => send({ cmd: "reverse" })} aria-label="Play backwards"><Play className="rotate-180" /></Button>
+            )}
+          </TooltipTrigger>
+          <TooltipContent side="top">{t.reversing ? "Pause" : "Play backwards: rewinds a minute at a time at the replay speed"}</TooltipContent>
+        </Tooltip>
         <Tooltip>
           <TooltipTrigger asChild>
             {t.playing ? (
@@ -313,17 +348,24 @@ export function ReplayBar({ cutting, onCutting }: { cutting: boolean; onCutting:
           <Tooltip>
             <TooltipTrigger asChild>
               <DropdownMenuTrigger asChild>
-                <Button size="sm" variant="outline" disabled={t.finished}><SkipForward /> Jump</Button>
+                <Button size="sm" variant="outline"><SkipForward /> Jump</Button>
               </DropdownMenuTrigger>
             </TooltipTrigger>
-            <TooltipContent side="top">Fast-forward to a time</TooltipContent>
+            <TooltipContent side="top">Go to a time: forward plays the bars, earlier rewinds</TooltipContent>
           </Tooltip>
           <DropdownMenuContent side="top">
-            <DropdownMenuLabel>Fast-forward to</DropdownMenuLabel>
+            <DropdownMenuLabel>Go to</DropdownMenuLabel>
             <DropdownMenuSeparator />
-            {["09:30", "10:00", "11:15", "12:15", "13:00", "14:15", "15:00", "15:30"].map((x) => (
-              <DropdownMenuItem key={x} onClick={() => send({ cmd: "jump", to: x })} className="num">{x}</DropdownMenuItem>
-            ))}
+            {["09:15", "09:30", "10:00", "11:15", "12:15", "13:00", "14:15", "15:00", "15:30"].map((x) => {
+              const m = +x.slice(0, 2) * 60 + +x.slice(3)
+              const earlier = m < t.minute
+              return (
+                <DropdownMenuItem key={x} disabled={m === t.minute || (earlier ? m < earliest && t.minute <= earliest : t.finished)}
+                  onClick={() => send({ cmd: "jump", to: x })} className="num justify-between gap-6">
+                  {x} <span className="text-muted-foreground text-xs">{earlier ? "rewind" : "forward"}</span>
+                </DropdownMenuItem>
+              )
+            })}
           </DropdownMenuContent>
         </DropdownMenu>
         <div className="ml-1 flex w-36 items-center gap-2">

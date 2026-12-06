@@ -144,14 +144,14 @@ export function ChartPanel({ symbol }: { symbol: string }) {
     if (scrollAsk && pickedTime) handle.current?.scrollToTime(pickedTime)
   }, [scrollAsk, pickedTime])
 
-  // reload history when the replay clock jumps (Jump menu, new day)
+  // reload history when the replay clock jumps or goes back (Jump menu, rewind, new day)
   const minute = t?.minute
   const lastMinute = React.useRef<number | undefined>(undefined)
   React.useEffect(() => {
     if (minute == null) return
     const prev = lastMinute.current
     lastMinute.current = minute
-    if (prev != null && Math.abs(minute - prev) > 1) setReloadKey((k) => k + 1)
+    if (prev != null && (minute < prev || minute - prev > 1)) setReloadKey((k) => k + 1) // jumped or went back
   }, [minute])
 
   // live candles while the replay plays

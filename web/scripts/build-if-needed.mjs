@@ -1,5 +1,6 @@
 // Used by start.sh / start.bat: builds the web app for production, but only when it has to.
-//   node scripts/build-if-needed.mjs <engine-port>
+//   node scripts/build-if-needed.mjs <engine-port>           build if needed
+//   node scripts/build-if-needed.mjs <engine-port> --check   only report: exit 10 when a build is needed
 // A build is needed when there is none yet, when any source file is newer than the last build,
 // or when the engine port changed (the engine's address is built into the app).
 import { execSync } from "node:child_process"
@@ -32,6 +33,10 @@ function reason() {
 }
 
 const why = reason()
+if (process.argv.includes("--check")) {
+  if (why) console.log(`[nselab] The running web app is out of date (${why}).`)
+  process.exit(why ? 10 : 0)
+}
 if (!why) {
   console.log("[nselab] Web app is up to date.")
   process.exit(0)

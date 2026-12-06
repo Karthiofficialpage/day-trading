@@ -136,5 +136,7 @@ export type Tick = {
   events: ({ kind: "order" | "fill" | "trade" | "strategy" } & Record<string, unknown>)[]
   orders: Order[]; positions: Position[]; funds: Funds; trades: TradeRow[]
   auto?: Record<string, unknown> | null
+  /** Playing backwards, and the earliest minute the replay can go back to. */
+  reversing?: boolean; earliest?: number
   contract?: Record<string, { lot_size: number; margin_pct: number; kind: "index" | "equity"; display: string; contract: "FUT" | "UNITS" }>
 }

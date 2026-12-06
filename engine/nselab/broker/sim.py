@@ -15,7 +15,6 @@ Fills are simulated on 1-minute bars:
 from __future__ import annotations
 
 import datetime as dt
-import itertools
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -28,6 +27,20 @@ from .charges import Charges, order_charges
 ORDER_TYPES = ("MARKET", "LIMIT", "SL", "SL-M")
 PRODUCTS = ("MIS", "NRML", "CNC")
 ACTIVE = ("OPEN", "TRIGGER PENDING")
+
+
+class _Counter:
+    """Like itertools.count, but copyable (replays snapshot the broker to go back in time)."""
+
+    def __init__(self, start: int = 1):
+        self.n = start
+
+    def __iter__(self):
+        return self
+
+    def __next__(self) -> int:
+        n, self.n = self.n, self.n + 1
+        return n
 
 
 @dataclass
@@ -151,8 +164,8 @@ class SimBroker:
         self.realized = 0.0
         self.now: pd.Timestamp = pd.Timestamp("1970-01-01")
         self.ltp: dict[str, float] = {}
-        self._ids = itertools.count(1)
-        self._oco_ids = itertools.count(1)
+        self._ids = _Counter(1)
+        self._oco_ids = _Counter(1)
 
     # ---------- helpers ----------
     def _emit(self, kind: str, payload: dict) -> None:

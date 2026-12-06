@@ -741,12 +741,25 @@ async def replay_ws(ws: WebSocket):
                         break
                     s.step()
                 await _push()
-            elif cmd == "jump":   # fast-forward to HH:MM
+            elif cmd == "jump":   # go to HH:MM: fast-forward, or rewind when it is earlier than now
                 hub.pause()
                 h, mnt = str(msg.get("to", "09:30")).split(":")
                 target = int(h) * 60 + int(mnt)
+                if target < s.minute:
+                    s.rewind_to(target)
                 while s.minute < target and not s.finished:
                     s.step()
+                await _push()
+            elif cmd == "back":   # step N bars backwards (undoes what happened in them)
+                hub.pause()
+                s.back(max(1, min(375, int(msg.get("n", 1)))))
+                await _push()
+            elif cmd == "start":   # back to the earliest point of the day
+                hub.pause()
+                s.rewind_to(s.earliest)
+                await _push()
+            elif cmd == "reverse":   # play backwards
+                hub.play_back()
                 await _push()
     except WebSocketDisconnect:
         hub.clients.discard(ws)

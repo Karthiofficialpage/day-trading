@@ -24,6 +24,29 @@ if [ -f .run/web.pid ] && [ -f .run/ports ]; then
   WPID=$(cat .run/web.pid)
   . ./.run/ports
   if [ -n "$WPID" ] && kill -0 "$WPID" 2>/dev/null && curl -s -o /dev/null "http://localhost:$RUN_WEB_PORT"; then
+    # the code changed since that build: stop it (its start.sh cleans up both servers) and start fresh
+    rc=0; (cd web && node scripts/build-if-needed.mjs "$RUN_ENGINE_PORT" --check) || rc=$?
+    if [ "$rc" = 10 ]; then
+      say "Restarting with a fresh build ..."
+      OWNER=$(ps -o ppid= -p "$WPID" | tr -d ' ')
+      if [ -n "$OWNER" ] && ps -o command= -p "$OWNER" | grep -q "start.sh"; then kill "$OWNER" 2>/dev/null || true; fi
+      kill "$WPID" 2>/dev/null || true
+      pkill -f "next start -p $RUN_WEB_PORT" 2>/dev/null || true
+      pkill -f "nselab.api:app --host 127.0.0.1 --port $RUN_ENGINE_PORT" 2>/dev/null || true
+      for _ in $(seq 1 20); do
+        (echo >"/dev/tcp/127.0.0.1/$RUN_WEB_PORT") >/dev/null 2>&1 || (echo >"/dev/tcp/127.0.0.1/$RUN_ENGINE_PORT") >/dev/null 2>&1 || break
+        sleep 0.5
+      done
+      rm -f .run/web.pid
+      ENGINE_PORT=$(free_port "$RUN_ENGINE_PORT")
+      WEB_PORT=$(free_port "$RUN_WEB_PORT")
+    fi
+  fi
+fi
+if [ -f .run/web.pid ] && [ -f .run/ports ]; then
+  WPID=$(cat .run/web.pid)
+  . ./.run/ports
+  if [ -n "$WPID" ] && kill -0 "$WPID" 2>/dev/null && curl -s -o /dev/null "http://localhost:$RUN_WEB_PORT"; then
     if ! curl -s -o /dev/null "http://localhost:$RUN_ENGINE_PORT/health"; then
       say "Restarting the engine on port $RUN_ENGINE_PORT ..."
       (cd engine && nohup uv run uvicorn nselab.api:app --host 127.0.0.1 --port "$RUN_ENGINE_PORT" --log-level warning >/dev/null 2>&1 &)
