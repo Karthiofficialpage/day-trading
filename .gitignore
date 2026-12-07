@@ -2,6 +2,12 @@
 .env
 /data/*
 !/data/.gitkeep
+# shared market data (so a fresh clone works); cache, runs and practice.db stay local
+!/data/NIFTY 50_minute.csv
+!/data/bars/
+!/data/bars_5m/
+!/data/tradingview/
+!/data/tradingview_5m/
 # python
 __pycache__/
 *.pyc
@@ -16,3 +22,5 @@ next-env.d.ts
 # local tool config
 .claude/
 .run/
+# TradingView extension build (made by start.sh / start.bat)
+tv-extension/dist/
