@@ -21,7 +21,7 @@ if defined WINMAJOR if %WINMAJOR% LSS 10 (
   echo [nselab] nselab needs Windows 10 or newer: Node.js 20, Python 3.11 and uv do not run on Windows 7 / 8 / 8.1.
   goto :waitstop
 )
-set PATH=%USERPROFILE%\.local\bin;%PATH%
+set "PATH=%USERPROFILE%\.local\bin;%PATH%"
 
 REM Already running (double-clicked twice)? Then just open it.
 if not exist .run mkdir .run
@@ -64,7 +64,7 @@ where uv >nul 2>nul
 if errorlevel 1 (
   echo [nselab] Installing uv ^(Python package manager^) ...
   powershell -ExecutionPolicy ByPass -NoProfile -Command "irm https://astral.sh/uv/install.ps1 | iex"
-  set PATH=%USERPROFILE%\.local\bin;%PATH%
+  set "PATH=%USERPROFILE%\.local\bin;%PATH%"
 )
 
 where npm >nul 2>nul
