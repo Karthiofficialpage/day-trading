@@ -1,8 +1,26 @@
 @echo off
 REM One-click start for Windows: double-click this file. Builds the web UI (only when the code changed)
 REM and runs the production build, not the dev server.
+
+REM Run inside "cmd /k" so this window never closes on its own, even when a step fails:
+REM its messages stay readable, and it closes only when you say so.
+if /i not "%~1"=="--inner" (
+  cmd /k ""%~f0" --inner"
+  exit /b
+)
 setlocal
 cd /d "%~dp0"
+title nselab start
+
+REM Node.js 20+ (needed by Next.js 16), Python 3.11+ and uv all need Windows 10 or newer.
+set WINMAJOR=
+for /f "tokens=2 delims=[]" %%v in ('ver') do set "WINVERSTR=%%v"
+for /f "tokens=2 delims=. " %%m in ("%WINVERSTR%") do set WINMAJOR=%%m
+if defined WINMAJOR if %WINMAJOR% LSS 10 (
+  echo [nselab] This PC runs Windows %WINVERSTR%.
+  echo [nselab] nselab needs Windows 10 or newer: Node.js 20, Python 3.11 and uv do not run on Windows 7 / 8 / 8.1.
+  goto :waitstop
+)
 set PATH=%USERPROFILE%\.local\bin;%PATH%
 
 REM Already running (double-clicked twice)? Then just open it.
@@ -30,7 +48,7 @@ if defined RUNNING_URL (
   pushd web & call node scripts\build-extension.mjs & popd
   echo [nselab] Already running. Opening %RUNNING_URL%
   start "" %RUNNING_URL%
-  exit /b 0
+  goto :waitstop
 )
 
 REM Pick the first free port at or above the defaults, so a busy port never blocks the start.
@@ -97,9 +115,23 @@ call :market
 powershell -NoProfile -Command "for($i=0;$i -lt 180;$i++){try{Invoke-WebRequest -UseBasicParsing http://localhost:%WEB_PORT% | Out-Null; break}catch{Start-Sleep 1}}"
 start "" http://localhost:%WEB_PORT%
 echo [nselab] Running at http://localhost:%WEB_PORT%  (engine on %ENGINE_PORT%, Market Lab on http://localhost:8820)
-echo [nselab] To stop: close the minimized "nselab" windows, or run stop.bat
-pause
-exit /b 0
+goto :waitstop
+
+REM Wait for the user: "stop" stops every nselab window; "exit" (or closing this window) leaves it running.
+:waitstop
+echo.
+echo [nselab] Type  stop  and press Enter to stop nselab.
+echo [nselab] Type  exit  (or close this window) to leave it running in the background.
+:waitloop
+set "CMDIN="
+set /p "CMDIN=nselab> "
+if /i "%CMDIN%"=="stop" (
+  call "%~dp0stop.bat"
+  echo [nselab] You can close this window now.
+  exit /b 0
+)
+if /i "%CMDIN%"=="exit" exit
+goto :waitloop
 
 REM Market Lab (market-lab\, a second app) on 8820, the address the top bar links to. The first run downloads
 REM its data (5-20 min) in its own minimized window.

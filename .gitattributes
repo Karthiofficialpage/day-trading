@@ -1,0 +1,3 @@
+# Windows batch files must have CRLF line endings, or cmd.exe misreads labels and blocks and closes silently.
+*.bat text eol=crlf
+*.cmd text eol=crlf
