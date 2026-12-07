@@ -2,6 +2,9 @@
 
 data/bars/<SYMBOL>/<YYYY-MM>.parquet  columns: ts (naive IST, candle start), open, high, low, close, volume, oi
 data/bars/<SYMBOL>/_meta.json         {"months": {"2026-11": "csv"}}
+
+Other native timeframes (e.g. TradingView 5-minute bars) live beside it in the same layout:
+data/bars_5m/<SYMBOL>/<YYYY-MM>.parquet. Pass tf="5m" to the functions below; the default is 1-minute.
 """
 from __future__ import annotations
 
@@ -20,21 +23,25 @@ COLS = ["ts", "open", "high", "low", "close", "volume", "oi"]
 _lock = threading.Lock()
 
 
-def _sym_dir(symbol: str) -> Path:
-    return BARS_DIR / symbol
+def bars_dir(tf: str = "1m") -> Path:
+    return BARS_DIR if tf == "1m" else BARS_DIR.parent / f"bars_{tf}"
 
 
-def _meta_path(symbol: str) -> Path:
-    return _sym_dir(symbol) / "_meta.json"
+def _sym_dir(symbol: str, tf: str = "1m") -> Path:
+    return bars_dir(tf) / symbol
 
 
-def read_meta(symbol: str) -> dict:
-    p = _meta_path(symbol)
+def _meta_path(symbol: str, tf: str = "1m") -> Path:
+    return _sym_dir(symbol, tf) / "_meta.json"
+
+
+def read_meta(symbol: str, tf: str = "1m") -> dict:
+    p = _meta_path(symbol, tf)
     return json.loads(p.read_text()) if p.exists() else {"months": {}}
 
 
-def _write_meta(symbol: str, meta: dict) -> None:
-    _meta_path(symbol).write_text(json.dumps(meta, indent=1, sort_keys=True))
+def _write_meta(symbol: str, meta: dict, tf: str = "1m") -> None:
+    _meta_path(symbol, tf).write_text(json.dumps(meta, indent=1, sort_keys=True))
 
 
 def normalize(df: pd.DataFrame) -> pd.DataFrame:
@@ -57,17 +64,17 @@ def normalize(df: pd.DataFrame) -> pd.DataFrame:
     return d.drop_duplicates("ts", keep="last").sort_values("ts").reset_index(drop=True)
 
 
-def save_bars(symbol: str, df: pd.DataFrame, source: str, replace_days: bool = False) -> int:
+def save_bars(symbol: str, df: pd.DataFrame, source: str, replace_days: bool = False, tf: str = "1m") -> int:
     """Merge bars into monthly files. Real data replaces synthetic data month by month.
     replace_days: every day in `df` replaces that whole day already stored (one source per day, so the
     opening candles and the close always come from the same feed)."""
     if df.empty:
         return 0
     d = normalize(df)
-    sd = _sym_dir(symbol)
+    sd = _sym_dir(symbol, tf)
     sd.mkdir(parents=True, exist_ok=True)
     with _lock:
-        meta = read_meta(symbol)
+        meta = read_meta(symbol, tf)
         if replace_days:
             ds = meta.setdefault("day_source", {})
             for day in d["ts"].dt.date.unique():
@@ -85,16 +92,18 @@ def save_bars(symbol: str, df: pd.DataFrame, source: str, replace_days: bool = F
                     part = pd.concat([old, part]).drop_duplicates("ts", keep="last").sort_values("ts")
             part.reset_index(drop=True).to_parquet(f, index=False)
             meta["months"][month] = source if old_src in (None, "synthetic", source) else "mixed"
-        _write_meta(symbol, meta)
+        _write_meta(symbol, meta, tf)
     return len(d)
 
 
-def symbols_with_data() -> list[str]:
-    return sorted(p.name for p in BARS_DIR.iterdir() if p.is_dir() and any(p.glob("*.parquet")))
+def symbols_with_data(tf: str = "1m") -> list[str]:
+    d = bars_dir(tf)
+    return sorted(p.name for p in d.iterdir() if p.is_dir() and any(p.glob("*.parquet"))) if d.exists() else []
 
 
-def load_bars(symbol: str, start: dt.date | str | None = None, end: dt.date | str | None = None) -> pd.DataFrame:
-    sd = _sym_dir(symbol)
+def load_bars(symbol: str, start: dt.date | str | None = None, end: dt.date | str | None = None,
+              tf: str = "1m") -> pd.DataFrame:
+    sd = _sym_dir(symbol, tf)
     files = sorted(sd.glob("*.parquet"))
     if start:
         s = str(start)[:7]
@@ -117,9 +126,9 @@ def load_bars(symbol: str, start: dt.date | str | None = None, end: dt.date | st
         return con.execute(q, params).df()
 
 
-def coverage(symbol: str) -> dict:
+def coverage(symbol: str, tf: str = "1m") -> dict:
     """Bars per day, data source per month, first/last day."""
-    sd = _sym_dir(symbol)
+    sd = _sym_dir(symbol, tf)
     files = sorted(sd.glob("*.parquet"))
     if not files:
         return {"symbol": symbol, "days": {}, "months": {}, "first": None, "last": None}
@@ -132,7 +141,7 @@ def coverage(symbol: str) -> dict:
     return {
         "symbol": symbol,
         "days": days,
-        "months": read_meta(symbol)["months"],
+        "months": read_meta(symbol, tf)["months"],
         "first": rows[0][0].isoformat() if rows else None,
         "last": rows[-1][0].isoformat() if rows else None,
     }
@@ -153,3 +162,30 @@ def gap_report(symbol: str, start: str, end: str) -> dict:
         if start <= d <= end and not is_trading_day(d):
             extra.append(d)  # special sessions (e.g. Muhurat trading, Budget Sunday)
     return {"symbol": symbol, "missing": missing, "partial": partial, "special_sessions": extra}
+
+
+def five_minute_only(symbol: str, start=None, end=None) -> pd.DataFrame:
+    """TradingView 5-minute bars for the days that have no 1-minute bars (e.g. June-September 2026)."""
+    five = load_bars(symbol, start, end, tf="5m")
+    if five.empty:
+        return five
+    one = coverage(symbol)["days"]
+    return five[~five["ts"].dt.date.map(lambda d: d.isoformat() in one)].reset_index(drop=True)
+
+
+def load_resampled(symbol: str, start=None, end=None, minutes: int | str = 5) -> pd.DataFrame:
+    """Candles of `minutes` (or "D") built from the 1-minute bars, with the gaps filled from the
+    5-minute store when `minutes` is 5, a multiple of 5, or "D". end_ts = start of the last minute in the
+    candle, as sessions.resample gives it."""
+    from ..sessions import resample, resample_daily
+    one = load_bars(symbol, start, end)
+    daily = minutes == "D"
+    out = resample_daily(one) if daily else resample(one, int(minutes))
+    if daily or int(minutes) % 5 == 0:
+        five = five_minute_only(symbol, start, end)
+        if not five.empty:
+            f = resample_daily(five) if daily else resample(five, int(minutes))
+            if not daily:
+                f["end_ts"] = f["end_ts"] + pd.Timedelta(minutes=4)
+            out = f if out.empty else pd.concat([out, f]).sort_values("ts")
+    return out.reset_index(drop=True)

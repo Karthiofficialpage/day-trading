@@ -197,6 +197,7 @@ export function CandleChart({
   candleCard = true,
   onLayerClick,
   focus,
+  onNeedOlder,
 }: {
   bars: Bar[]
   overlays?: Overlay[]
@@ -224,6 +225,8 @@ export function CandleChart({
    *  15:30 of that day even before the candles get there, each new day opens at 09:15 pinned to the
    *  left, and every overlay belongs to that day. */
   focus?: { day: number; step: number }
+  /** Scrolled to the left edge of the loaded candles: load older ones (prepended; the view stays put). */
+  onNeedOlder?: () => void
 }) {
   const focusRef = React.useRef(focus)
   React.useLayoutEffect(() => {
@@ -237,6 +240,10 @@ export function CandleChart({
   React.useLayoutEffect(() => {
     layerClick.current = onLayerClick
   }, [onLayerClick])
+  const olderRef = React.useRef(onNeedOlder)
+  React.useLayoutEffect(() => {
+    olderRef.current = onNeedOlder
+  }, [onNeedOlder])
   const layersRef = React.useRef(layers)
   React.useLayoutEffect(() => {
     layersRef.current = layers
@@ -393,6 +400,7 @@ export function CandleChart({
     let resizing = false
     c.timeScale().subscribeVisibleLogicalRangeChange((r) => {
       if (r && !resizing) leftEdge = r.from
+      if (r && r.from < 15 && !focusRef.current) olderRef.current?.()
     })
     let lastW = el.current.clientWidth
     const ro = new ResizeObserver(() => {
@@ -476,6 +484,12 @@ export function CandleChart({
   // ---------- bars ----------
   React.useEffect(() => {
     if (!candles.current) return
+    // older candles prepended (scrolled to the left edge): keep looking at the same candles
+    const prev = live.current
+    const added = prev.length && bars.length > prev.length && bars.at(-1)!.time === prev.at(-1)!.time && bars[0].time < prev[0].time
+      ? bars.findIndex((b) => b.time === prev[0].time)
+      : -1
+    const before = added > 0 ? chart.current?.timeScale().getVisibleLogicalRange() : null
     live.current = bars.slice()
     stats.current = dayStats(live.current)
     pad.current = futureSlots(bars, focus)
@@ -483,6 +497,7 @@ export function CandleChart({
       ...bars.map((b) => ({ ...b, time: b.time as UTCTimestamp })),
       ...pad.current.map((t) => ({ time: t as UTCTimestamp })),
     ])
+    if (before) chart.current?.timeScale().setVisibleLogicalRange({ from: before.from + added, to: before.to + added })
     shade.current?.setData(sess.length ? shadeData(bars) : [])
     const up = cssColor("--profit", 0.35), dn = cssColor("--loss", 0.35)
     volume.current?.setData(

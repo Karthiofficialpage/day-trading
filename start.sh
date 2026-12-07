@@ -18,6 +18,12 @@ WEB_PORT="${WEB_PORT:-$(free_port 3210)}"
 
 say() { printf '\033[1;34m[nselab]\033[0m %s\n' "$*"; }
 
+# TradingView extension (tv-extension/dist, loaded once in chrome://extensions): rebuilt on every start, it
+# takes a second. A loaded copy notices the new build within a minute and reloads itself.
+build_extension() {
+  (cd web && node scripts/build-extension.mjs) || say "TradingView extension build failed (see above); the apps still start."
+}
+
 # Market Lab (market-lab/, a second app): always on 8820, the address the top bar links to.
 MARKET_PORT=8820
 market_up() { curl -s -m 2 -o /dev/null "http://localhost:$MARKET_PORT/api/status"; }
@@ -62,6 +68,7 @@ if [ -f .run/web.pid ] && [ -f .run/ports ]; then
       sleep 3
     fi
     market_detached
+    build_extension
     WURL="http://localhost:$RUN_WEB_PORT"
     say "Already running. Opening $WURL"
     if command -v open >/dev/null 2>&1; then open "$WURL"; elif command -v xdg-open >/dev/null 2>&1; then xdg-open "$WURL"; fi
@@ -99,6 +106,7 @@ fi
 
 # 4) production build of the web UI (skipped when nothing changed since the last one)
 (cd web && node scripts/build-if-needed.mjs "$ENGINE_PORT") || { say "Web build failed (see above)."; read -r -p "Press Enter to close" _; exit 1; }
+build_extension
 
 # 5) run
 cleanup() {

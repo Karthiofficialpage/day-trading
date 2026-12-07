@@ -132,7 +132,7 @@ function RuleSettings({ disabled }: { disabled: boolean }) {
                   items={[
                   ["open_or_move", "Body crosses, or a real move"], ["move", "A real move (▲/▼) only"], ["open", "Open on the other side (body crosses)"], ["prev_close", "Previous close on the other side"], ["line", `Previous close before the ±${o.bandPts} line (Finance Trends)`], ["wick", "Wick on the other side"]]} />
                 <div className="grid grid-cols-2 gap-3">
-                  <Choice id="rs-tf" label="Candle" value={String(t.timeframe)} onChange={(v) => tr("timeframe")(Number(v))} items={[["1", "1 min"], ["3", "3 min"], ["5", "5 min"], ["15", "15 min"]]} />
+                  <Choice id="rs-tf" label="Candle" value={String(t.timeframe)} onChange={(v) => tr("timeframe")(Number(v))} items={[["1", "1 min"], ["3", "3 min"], ["5", "5 min"], ["10", "10 min"], ["15", "15 min"]]} />
                   <Choice id="rs-dir" label="Direction" value={t.direction} onChange={tr("direction")} items={[["both", "Up and down"], ["long", "Up only"], ["short", "Down only"]]} />
                 </div>
               </FieldSet>
@@ -279,7 +279,7 @@ function RuleSettings({ disabled }: { disabled: boolean }) {
                 {!t.parallel && <Choice id="rs-opp" label="Opposite signal while in a trade" value={t.onOpposite} onChange={tr("onOpposite")}
                   items={[["ignore", "Ignore it"], ["exit", "Exit the trade"], ["reverse", "Exit and reverse"]]} />}
                 <Choice id="rs-until" label="No new entries after" value={t.entryUntil} onChange={tr("entryUntil")}
-                  items={[["14:30", "14:30"], ["15:00", "15:00"], ["15:15", "15:15"]]} />
+                  items={[["12:00", "12:00"], ["14:00", "14:00"], ["14:30", "14:30"], ["15:00", "15:00"], ["15:15", "15:15"]]} />
                 <Field orientation="horizontal">
                   <FieldLabel htmlFor="rs-room" className="font-normal">Skip when the close is already past the target</FieldLabel>
                   <Switch id="rs-room" checked={t.noRoom} onCheckedChange={tr("noRoom")} />

@@ -18,10 +18,12 @@ Output: data/tradingview/NSE_NIFTY, 1_tv_<timestamp>.csv in TradingView's own ex
 (time in UNIX seconds, open, high, low, close, volume), so the existing importer lays it over the stored
 bars day by day (TradingView wins on the days it covers). It is imported right away unless --no-import.
 
-Setup, once:   cd engine && uv sync --group tv        (adds the Playwright package; it drives your
-                                                         installed Google Chrome, no browser download)
-Run:           cd engine && uv run python -m nselab.data.tv_fetch
+Run:           cd engine && uv run --group tv python -m nselab.data.tv_fetch
+               (--group tv brings in Playwright, which drives your installed Google Chrome; no browser download)
 Options:       --symbol NSE:BANKNIFTY   --interval 5   --anon (no login: shorter history)   --no-import
+
+Other minute timeframes are kept the same way, beside the 1-minute data: --interval 5 writes
+data/tradingview_5m/NSE_NIFTY, 5_tv_<timestamp>.csv and rebuilds data/bars_5m/NIFTY/<YYYY-MM>.parquet.
 
 Use it for your own backtesting only, gently: TradingView's terms restrict automated data collection,
 and an account that pulls aggressively can be limited.
@@ -58,7 +60,7 @@ def get_token(timeout_s: int = 600) -> tuple[str, str]:
     try:
         from playwright.sync_api import Error as PwError, sync_playwright
     except ImportError:
-        raise SystemExit("Playwright is not installed. Run once:  cd engine && uv sync --group tv")
+        raise SystemExit("Playwright is not installed. Run it as:  cd engine && uv run --group tv python -m nselab.data.tv_fetch")
     PROFILE.mkdir(parents=True, exist_ok=True)
     js = "() => window.user && window.user.auth_token ? [window.user.auth_token, window.user.pro_plan || 'free'] : null"
     with sync_playwright() as p:
@@ -186,6 +188,38 @@ def fetch(symbol: str, interval: str, token: str, server: str = "data", max_roun
     return df
 
 
+# ---------------------------------------------------------------- other minute timeframes (5m, 15m…)
+
+def _minutes(interval: str) -> int | None:
+    return int(interval) if interval.isdigit() else None
+
+
+def import_timeframe(tf: str) -> dict:
+    """Rebuild data/bars_<tf>/<SYMBOL>/ from every raw file in data/tradingview_<tf>/, oldest first;
+    each file's days replace the same days from older files (as the 1-minute TradingView import does)."""
+    from .csv_import import symbol_for
+    from .store import _sym_dir, save_bars
+
+    files = sorted((DATA_DIR / f"tradingview_{tf}").glob("*.csv"), key=lambda f: f.stat().st_mtime)
+    by_sym: dict[str, list[Path]] = {}
+    for f in files:
+        sym = symbol_for(f)
+        if sym:
+            by_sym.setdefault(sym, []).append(f)
+    done = {}
+    for sym, fs in by_sym.items():
+        d = _sym_dir(sym, tf)
+        if d.exists():
+            for x in d.iterdir():
+                x.unlink()
+        for f in fs:
+            raw = pd.read_csv(f)
+            ts = pd.to_datetime(raw["time"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata").dt.tz_localize(None)
+            df = raw.drop(columns="time").assign(ts=ts)
+            done[f.name] = save_bars(sym, df, "tradingview", replace_days=True, tf=tf)
+    return done
+
+
 # ---------------------------------------------------------------- main
 
 def main() -> None:
@@ -215,13 +249,21 @@ def main() -> None:
 
     exch, _, tick = a.symbol.partition(":")
     name = f"{exch}_{tick}, {a.interval}_tv_{dt.datetime.now():%Y%m%d-%H%M%S}.csv"
-    folder = OUT_DIR if a.interval == "1" else DATA_DIR / "tradingview_other"   # importer is 1-minute only
+    mins = _minutes(a.interval)
+    tf = f"{mins}m" if mins else None
+    folder = OUT_DIR if mins == 1 else DATA_DIR / (f"tradingview_{tf}" if tf else "tradingview_other")
     folder.mkdir(parents=True, exist_ok=True)
     out = folder / name
     df.to_csv(out, index=False)
     print(f"Wrote {out}")
 
-    if a.interval == "1" and not a.no_import:
+    if a.no_import:
+        return
+    if tf and mins != 1:
+        done = import_timeframe(tf)
+        print(f"Imported into data/bars_{tf}/: {len(done)} file(s)" if done else
+              "Not imported: this ticker is not in instruments.yaml (the CSV is kept).")
+    elif mins == 1:
         from .csv_import import import_folder
         done = import_folder(progress=lambda i, n, m: print(f"  {m} ({i + 1}/{n})"))
         print(f"Imported into the bar store: {len(done)} file(s) rebuilt" if done else

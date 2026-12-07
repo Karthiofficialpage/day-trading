@@ -1,0 +1,447 @@
+/**
+ * NSE Lab studies on TradingView. Runs in the page itself (MAIN world), next to TradingView's own code.
+ *
+ * It reads the bars TradingView has loaded for each chart (live, or whatever history you scrolled or
+ * jumped to, bar replay included) and draws our chart studies over the price pane with the very same
+ * code the Strategy Lab chart uses (web/components/charts/*). Positions come from TradingView's own
+ * time and price scales, so the overlay follows every scroll, zoom and resize. Nothing is added to the
+ * layout: no drawings, no indicators, nothing saved.
+ *
+ * Settings come from the extension's popup through bridge.js (window.postMessage).
+ */
+import { renderFvgs, detectFvgs, type Fvg } from "@/components/charts/fvg"
+import { renderOpeningLines, type LayerCtx } from "@/components/charts/opening-lines"
+import { detectStructure, renderStructure, type Structure } from "@/components/charts/smc"
+import { buildProfiles, renderProfiles, type TpoProfile } from "@/components/charts/tpo"
+import { renderValueArea, type ValueProfile } from "@/components/charts/value-area"
+import type { Bar } from "@/lib/api"
+import type { OpeningSetup, ToolboxSettings } from "@/lib/toolbox"
+
+import { DEFAULTS, type Settings } from "./settings"
+
+const DAY = 86400
+const OPEN = 555 * 60 // 09:15
+
+// ---------- colours: the Strategy Lab's own (web/app/globals.css), light and dark ----------
+const LIGHT: Record<string, string> = {
+  "--profit": "oklch(0.6 0.15 155)", "--loss": "oklch(0.6 0.21 25)", "--choch": "oklch(0.6 0.19 45)",
+  "--value": "oklch(0.58 0.17 295)", "--level": "oklch(0.76 0.17 88)", "--band": "oklch(0.62 0.04 250)",
+  "--band-line": "oklch(0.42 0.15 262)", "--buy": "oklch(0.55 0.19 260)", "--sell": "oklch(0.64 0.2 40)",
+  "--chart-3": "oklch(0.444 0.011 73.639)", "--muted-foreground": "oklch(0.553 0.013 58.071)", "--background": "oklch(1 0 0)",
+}
+const DARK: Record<string, string> = {
+  "--profit": "oklch(0.72 0.16 155)", "--loss": "oklch(0.68 0.19 25)", "--choch": "oklch(0.72 0.17 50)",
+  "--value": "oklch(0.72 0.14 295)", "--level": "oklch(0.87 0.17 95)", "--band": "oklch(0.68 0.04 250)",
+  "--band-line": "oklch(0.6 0.16 262)", "--buy": "oklch(0.62 0.18 260)", "--sell": "oklch(0.68 0.18 45)",
+  "--chart-3": "oklch(0.444 0.011 73.639)", "--muted-foreground": "oklch(0.709 0.01 56.259)", "--background": "oklch(0.147 0.004 49.25)",
+}
+const palette = () => (document.documentElement.classList.contains("theme-dark") ? DARK : LIGHT)
+
+// ---------- time zones: our studies work in "chart time" (exchange wall-clock time stored as UTC) ----------
+const tzCache = new Map<string, number>()
+function tzOffset(tz: string, t: number) {
+  const key = `${tz}|${Math.floor(t / 3600)}`
+  let off = tzCache.get(key)
+  if (off == null) {
+    const p = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    }).formatToParts(new Date(t * 1000))
+    const v = (k: string) => Number(p.find((x) => x.type === k)?.value)
+    off = Date.UTC(v("year"), v("month") - 1, v("day"), v("hour"), v("minute"), v("second")) / 1000 - t
+    tzCache.set(key, off)
+  }
+  return off
+}
+
+// ---------- value area: the engine's profile() (engine/nselab/value_area.py), time at price ----------
+function profile(bars: Bar[], bucket: number, pct: number) {
+  if (!bars.length) return null
+  const rows = new Map<number, number>()
+  for (const b of bars) for (let k = Math.floor(b.low / bucket); k <= Math.floor(b.high / bucket); k++) rows.set(k, (rows.get(k) ?? 0) + 1)
+  const keys = [...rows.keys()].sort((a, b) => a - b)
+  const counts = keys.map((k) => rows.get(k)!)
+  const mid = (keys[0] + keys[keys.length - 1]) / 2
+  let poc = 0
+  for (let i = 1; i < keys.length; i++) {
+    if (counts[i] > counts[poc] || (counts[i] === counts[poc] && Math.abs(keys[i] - mid) < Math.abs(keys[poc] - mid))) poc = i
+  }
+  const total = counts.reduce((a, b) => a + b, 0)
+  let lo = poc, hi = poc, inside = counts[poc]
+  while (inside < (total * pct) / 100 && (lo > 0 || hi < keys.length - 1)) {
+    const up = hi < keys.length - 1 ? counts[hi + 1] : -1
+    const dn = lo > 0 ? counts[lo - 1] : -1
+    if (up >= dn) inside += counts[++hi]
+    else inside += counts[--lo]
+  }
+  return {
+    poc: (keys[poc] + 0.5) * bucket, vah: (keys[hi] + 1) * bucket, val: keys[lo] * bucket, bucket,
+    rows: keys.map((k, i) => ({ price: k * bucket, count: counts[i] })), minutes: bars.length,
+  }
+}
+
+const iso = (day: number) => new Date(day * DAY * 1000).toISOString().slice(0, 10)
+
+function byDay(bars: Bar[]) {
+  const m = new Map<number, Bar[]>()
+  for (const b of bars) {
+    const d = Math.floor(b.time / DAY)
+    if (!m.has(d)) m.set(d, [])
+    m.get(d)!.push(b)
+  }
+  return m
+}
+
+function valueProfiles(days: Map<number, Bar[]>, s: Settings): ValueProfile[] {
+  const out: ValueProfile[] = []
+  let prev: [number, Bar[]] | null = null
+  for (const [d, bs] of days) {
+    const src = s.vaMode === "prev_day" ? prev : [d, bs] as [number, Bar[]]
+    const p = src ? profile(src[1], Math.max(0.05, s.vaBucket), s.vaPct) : null
+    if (p) {
+      out.push({ ...p, date: iso(d), source: iso(src![0]), mode: s.vaMode, start_chart: d * DAY + OPEN, end_chart: d * DAY + 929 * 60 })
+    }
+    prev = [d, bs]
+  }
+  return out
+}
+
+// ---------- opening lines: the engine's day_setup() (engine/nselab/opening_lines.py) ----------
+const colour = (o: number, c: number) => (c > o ? "green" : c < o ? "red" : "doji") as "green" | "red" | "doji"
+const candle = (b: Bar) => ({ open: b.open, high: b.high, low: b.low, close: b.close, colour: colour(b.open, b.close) })
+
+/** Needs the 09:15 and 09:16 one-minute candles, so it is read from a 1-minute chart and remembered. */
+function openingSetups(symbol: string, days: Map<number, Bar[]>, oneMinute: boolean): OpeningSetup[] {
+  const key = `nselab-ext:opening:${symbol}`
+  let cache: Record<string, OpeningSetup> = {}
+  try { cache = JSON.parse(localStorage.getItem(key) || "{}") } catch {}
+  let changed = false
+  const out: OpeningSetup[] = []
+  for (const [d, bs] of days) {
+    const date = iso(d)
+    if (oneMinute) {
+      const c1 = bs.find((b) => b.time % DAY === OPEN)
+      const c2 = bs.find((b) => b.time % DAY === OPEN + 60)
+      if (c1 && c2) {
+        const a = candle(c1), b = candle(c2)
+        const doji = a.colour === "doji" || b.colour === "doji"
+        const s: OpeningSetup = {
+          date, first: a, second: b, combo: `${a.colour}_${b.colour}`, doji,
+          start: doji ? null : b.colour === "green" ? a.low : a.high,
+          source: doji ? null : b.colour === "green" ? "low" : "high",
+        }
+        if (JSON.stringify(cache[date]) !== JSON.stringify(s)) {
+          cache[date] = s
+          changed = true
+        }
+      }
+    }
+    if (cache[date]) out.push(cache[date])
+  }
+  if (changed) {
+    const keep = Object.keys(cache).sort().slice(-400)   // a year and a half of days is plenty
+    try { localStorage.setItem(key, JSON.stringify(Object.fromEntries(keep.map((k) => [k, cache[k]])))) } catch {}
+  }
+  return out
+}
+
+// ---------- TradingView's internals (not a public API: every access is guarded) ----------
+/* eslint-disable @typescript-eslint/no-explicit-any */
+type Tv = any
+
+function charts(): Tv[] {
+  const api = (window as any).TradingViewApi
+  if (!api) return []
+  try {
+    const n = typeof api.chartsCount === "function" ? api.chartsCount() : 1
+    const out: Tv[] = []
+    for (let i = 0; i < n; i++) out.push(api.chart(i))
+    return out
+  } catch {
+    try { return [api.activeChart()] } catch { return [] }
+  }
+}
+
+type Data = {
+  key: string
+  symbol: string
+  day: number          // the active day (chart epoch day): the last day on screen
+  bars: Bar[]          // the active day and the trading day before it, chart time
+  idx: number[]        // TradingView bar index of each bar
+  times: number[]      // chart time of each bar (for toX)
+  interval: number
+  dayStart: number     // TradingView bar index of the active day's first bar
+  nextStart: number | null   // ... and of the next day's first bar, if loaded
+  structure: Structure | null
+  fvgs: Fvg[]
+  tpo: TpoProfile[]
+  va: ValueProfile[]
+  setups: OpeningSetup[]
+  needOneMinute: boolean
+}
+
+type ChartState = { svg: SVGSVGElement; host: HTMLElement | null; data: Data | null; sig: string; clip: string }
+let clipIds = 0
+const states = new WeakMap<object, ChartState>()
+const SVGNS = "http://www.w3.org/2000/svg"
+
+let settings: Settings = { ...DEFAULTS }
+const moreAsked = new WeakMap<object, number>()
+let settingsVersion = 0
+
+/**
+ * Only the active day is worked out and drawn: the day of the last bar on screen (the live day while you
+ * trade, or whichever old day you scroll or jump to). Its studies are built from that day and the trading
+ * day before it (yesterday's value area, swings carried over from yesterday), so nothing else is read.
+ */
+function readData(c: Tv, prev: Data | null): Data | null {
+  const model = c.chartModel()
+  const ms = model.mainSeries()
+  const ts = model.timeScale()
+  const bs = ms.bars()
+  if (!bs || bs.isEmpty?.() || bs.size() < 3) return null
+  const first: number = bs.firstIndex(), last: number = bs.lastIndex()
+  let tz = "Etc/UTC"
+  try { tz = ms.symbolInfo()?.timezone || c.getTimezone?.() || tz } catch {}
+  const timeAt = (i: number): number | null => {
+    for (let j = i; j <= last; j++) {
+      const v = bs.valueAt(j)
+      if (v) return v[0]
+    }
+    return null
+  }
+  // first bar at or after UTC time t
+  const lowerBound = (t: number) => {
+    let lo = first, hi = last + 1
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1
+      const tm = timeAt(mid)
+      if (tm != null && tm < t) lo = mid + 1
+      else hi = mid
+    }
+    return lo
+  }
+  const chartDay = (t: number) => Math.floor((t + tzOffset(tz, t)) / DAY)
+  const dayStartUtc = (d: number) => d * DAY - tzOffset(tz, d * DAY)
+
+  // the last bar on screen (the newest bar when the right edge is empty space)
+  let right = last
+  try {
+    const ri = Math.floor(ts.coordinateToIndex(ts.width() - 1))
+    if (Number.isFinite(ri)) right = Math.max(first, Math.min(last, ri))
+  } catch {}
+  const rt = timeAt(right) ?? timeAt(first)
+  if (rt == null) return null
+  const day = chartDay(rt)
+  const dayStart = lowerBound(dayStartUtc(day))
+  const nextStart = lowerBound(dayStartUtc(day + 1))
+  const prevT = dayStart > first ? timeAt(dayStart - 1) : null
+  const from = prevT != null ? lowerBound(dayStartUtc(chartDay(prevT))) : dayStart
+  const to = nextStart - 1
+  // the active day's open or the day before isn't loaded yet (TradingView loads ~300 bars at first):
+  // ask for more history, as scrolling left would. Each answer moves `first` back, so this stops by itself.
+  if (from === first) {
+    const now = Date.now()
+    if (now - (moreAsked.get(c) ?? 0) > 2000) {
+      moreAsked.set(c, now)
+      try { if (ms.requestMoreDataAvailable?.() !== false) ms.requestMoreData(Math.ceil((2 * DAY) / 60)) } catch {}
+    }
+  }
+  const lv = bs.valueAt(to), fv = bs.valueAt(from)
+  if (!lv || !fv) return null
+  const symbol = String(c.symbol())
+  const res = String(c.resolution())
+  const key = `${symbol}|${res}|${day}|${from}|${to}|${fv[0]}|${lv[0]}|${lv[1]}|${lv[2]}|${lv[3]}|${lv[4]}|${lv[5] ?? 0}|${settingsVersion}`
+  if (prev && prev.key === key) return prev
+
+  const bars: Bar[] = [], idx: number[] = [], times: number[] = []
+  for (let i = from; i <= to; i++) {
+    const v = bs.valueAt(i)
+    if (!v || v[1] == null || v[4] == null) continue
+    const t = v[0] + tzOffset(tz, v[0])
+    bars.push({ time: t, open: v[1], high: v[2], low: v[3], close: v[4], volume: v[5] ?? 0 })
+    idx.push(i)
+    times.push(t)
+  }
+  if (!bars.length) return null
+  const gaps: number[] = []
+  for (let i = 1; i < bars.length; i++) gaps.push(bars[i].time - bars[i - 1].time)
+  gaps.sort((x, y) => x - y)
+  const interval = gaps[Math.floor(gaps.length / 2)] || 60
+  const intraday = interval < DAY
+  const s = settings
+  const days = byDay(bars)
+  const today = days.get(day) ?? []
+  const oneMinute = res === "1"
+  const setups = s.opening && intraday ? openingSetups(symbol, new Map([[day, today]]), oneMinute) : []
+  return {
+    key, symbol, day, bars, idx, times, interval, dayStart, nextStart: nextStart <= last ? nextStart : null,
+    structure: (s.structure || s.orderBlocks) && bars.length >= 5 ? detectStructure(bars) : null,
+    fvgs: s.fvg && today.length >= 3 ? detectFvgs(today) : [],
+    tpo: s.tpo && intraday && today.length ? buildProfiles(today) : [],
+    va: s.va && intraday ? valueProfiles(days, s).filter((p) => Math.floor(p.start_chart / DAY) === day) : [],
+    setups,
+    needOneMinute: s.opening && intraday && !oneMinute && !setups.length,
+  }
+}
+
+function mapper(c: Tv, d: Data) {
+  const model = c.chartModel()
+  const ts = model.timeScale()
+  const ms = model.mainSeries()
+  const ps = ms.priceScale()
+  const fv = ms.firstValue()
+  const spacing = ts.barSpacing()
+  const xi = (i: number) => ts.indexToCoordinate(d.idx[i]) as number
+  const { times } = d
+  const n = times.length
+  const toX = (t: number): number | null => {
+    if (t <= times[0]) return xi(0) - ((times[0] - t) / d.interval) * spacing
+    if (t >= times[n - 1]) return xi(n - 1) + ((t - times[n - 1]) / d.interval) * spacing
+    let lo = 0, hi = n - 1
+    while (hi - lo > 1) {
+      const mid = (lo + hi) >> 1
+      if (times[mid] <= t) lo = mid
+      else hi = mid
+    }
+    if (times[lo] === t) return xi(lo)
+    // between two bars (an overnight gap): at most one bar's width past the earlier one
+    const f = Math.min(1, (t - times[lo]) / d.interval)
+    return xi(lo) + f * spacing
+  }
+  const toY = (p: number): number | null => {
+    if (fv == null) return null
+    const y = ps.priceToCoordinate(p, fv)
+    return Number.isFinite(y) ? y : null
+  }
+  // the active day's strip on screen: from its first candle's left edge to the next day's first candle
+  const left = (ts.indexToCoordinate(d.dayStart) as number) - spacing / 2
+  const right = d.nextStart != null ? (ts.indexToCoordinate(d.nextStart) as number) - spacing / 2 : (ts.width() as number)
+  return { toX, toY, w: ts.width() as number, h: ps.height() as number, spacing, fv, left, right }
+}
+
+function paneHost(c: Tv): HTMLElement | null {
+  try {
+    const pw = c.chartWidget().paneWidgets()[0]
+    const canvas: HTMLCanvasElement = pw.canvasElement()
+    return canvas?.parentElement ?? null
+  } catch {
+    return null
+  }
+}
+
+const dayName = (day: number) =>
+  new Date(day * DAY * 1000).toLocaleDateString("en-IN", { weekday: "short", day: "2-digit", month: "short", year: "numeric", timeZone: "UTC" })
+
+function render(c: Tv) {
+  let st = states.get(c)
+  if (!st) {
+    const svg = document.createElementNS(SVGNS, "svg") as SVGSVGElement
+    svg.setAttribute("data-nselab", "studies")
+    svg.style.cssText = "position:absolute;left:0;top:0;pointer-events:none;z-index:3;overflow:hidden"
+    st = { svg, host: null, data: null, sig: "", clip: `nselab-day-${++clipIds}` }
+    states.set(c, st)
+  }
+  if (!settings.on) {
+    st.svg.remove()
+    st.sig = ""
+    return
+  }
+  try { if (!c.chartModel?.()) return } catch { return }
+  const host = paneHost(c)
+  if (!host) return
+  if (st.host !== host || !st.svg.isConnected) {
+    host.appendChild(st.svg)
+    st.host = host
+    st.sig = ""
+  }
+  st.data = readData(c, st.data)
+  const d = st.data
+  if (!d) {
+    if (st.sig !== "empty") st.svg.innerHTML = ""
+    st.sig = "empty"
+    return
+  }
+  const m = mapper(c, d)
+  const pal = palette()
+  // redraw only when the view moved, the bars changed or a setting changed
+  const sig = [d.key, m.w, m.h, m.spacing, m.left.toFixed(2), m.toY(d.bars[0].close)?.toFixed(2), m.toY(d.bars[0].close * 1.01)?.toFixed(2), pal === DARK].join("|")
+  if (sig === st.sig) return
+  st.sig = sig
+  const { toX, toY, w, h } = m
+  const s = settings
+  const col = (v: string) => pal[v] ?? pal["--muted-foreground"]
+  const since = d.day * DAY
+  const ctx: LayerCtx = { bars: d.bars, toX, toY, w, h, col, day: d.day }
+  let out = ""
+  if (s.va && d.va.length) {
+    out += renderValueArea(ctx, d.va, { vaLines: s.vaLines, vaBars: s.vaBars } as ToolboxSettings["trade"], true)
+  }
+  if (s.tpo && d.tpo.length) {
+    out += renderProfiles(d.tpo, toX, toY, w, {
+      fill: col("--muted-foreground"), poc: col("--sell"), va: col("--buy"), ib: col("--chart-3"), text: col("--muted-foreground"), bg: col("--background"),
+    })
+  }
+  if (s.opening && d.setups.length) {
+    out += renderOpeningLines(ctx, d.setups, {
+      enabled: true, combo: true, startLine: true, doji: true, levels: true, step: s.step, band: s.band, bandPts: s.bandPts,
+      moves: s.moves, allDays: false, labels: s.levelLabels, bandLabels: false,
+    })
+  }
+  if (s.fvg && d.fvgs.length) {
+    out += renderFvgs(d.fvgs, toX, toY, w, { hideFilled: s.fvgHideFilled, bull: col("--profit"), bear: col("--loss"), bg: col("--background") })
+  }
+  if ((s.structure || s.orderBlocks) && d.structure) {
+    out += renderStructure(d.structure, toX, toY, w, {
+      bos: s.structure && s.bos, choch: s.structure && s.choch, swings: s.structure && s.swings,
+      blocks: s.orderBlocks, hideBroken: s.obHideBroken,
+      bull: col("--profit"), bear: col("--loss"), choch_: col("--choch"), muted: col("--muted-foreground"), bg: col("--background"),
+    }, since)
+  }
+  // everything stays inside the active day's strip, so nothing spills onto the days around it
+  const x0 = Math.max(0, m.left), x1 = Math.min(w, m.right)
+  const muted = col("--muted-foreground"), bg = col("--background")
+  const tag = (x: number, y: number, t: string) =>
+    `<text x="${x}" y="${y}" font-size="10" font-family="Inter, system-ui" fill="${muted}" paint-order="stroke" stroke="${bg}" stroke-width="3">${t}</text>`
+  let labels = ""
+  if (x1 - x0 > 60) labels += tag(x0 + 6, h - 22, `NSE Lab · ${dayName(d.day)}`)
+  if (d.needOneMinute) labels += tag(8, h - 8, "NSE Lab · opening lines: open this day once on the 1-minute chart")
+  st.svg.setAttribute("width", String(w))
+  st.svg.setAttribute("height", String(h))
+  st.svg.setAttribute("viewBox", `0 0 ${w} ${h}`)
+  st.svg.innerHTML = x1 > x0
+    ? `<defs><clipPath id="${st.clip}"><rect x="${x0}" y="0" width="${x1 - x0}" height="${h}"/></clipPath></defs><g clip-path="url(#${st.clip})">${out}</g>${labels}`
+    : labels
+}
+
+// ---------- loop ----------
+type Running = { stop: () => void }
+const win = window as unknown as { __nselabStudies?: Running }
+win.__nselabStudies?.stop()   // an older copy (before the extension reloaded) hands over to this one
+
+let alive = true
+let raf = 0
+const tick = () => {
+  if (!alive) return
+  for (const c of charts()) {
+    try { render(c) } catch { /* TradingView is mid-load or changed its internals: try again next frame */ }
+  }
+  raf = requestAnimationFrame(tick)
+}
+
+const onMessage = (e: MessageEvent) => {
+  if (e.source !== window || e.data?.source !== "nselab-ext" || !e.data.settings) return
+  settings = { ...DEFAULTS, ...e.data.settings }
+  settingsVersion++
+}
+window.addEventListener("message", onMessage)
+window.postMessage({ source: "nselab-page", want: "settings" }, "*")
+raf = requestAnimationFrame(tick)
+
+win.__nselabStudies = {
+  stop() {
+    alive = false
+    cancelAnimationFrame(raf)
+    window.removeEventListener("message", onMessage)
+    document.querySelectorAll('svg[data-nselab="studies"]').forEach((el) => el.remove())
+  },
+}

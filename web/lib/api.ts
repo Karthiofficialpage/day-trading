@@ -141,6 +141,8 @@ export type Tick = {
   auto?: Record<string, unknown> | null
   /** Playing backwards, and the earliest minute the replay can go back to. */
   reversing?: boolean; earliest?: number
+  /** Minutes per replay bar: 1, or 5 on a day we only have TradingView 5-minute bars for. */
+  bar_minutes?: number
   /** A practice-account day (hand trading, saved to the practice database). */
   practice?: { day_id: number; date: string; cash_before: number } | null
   contract?: Record<string, { lot_size: number; margin_pct: number; kind: "index" | "equity"; display: string; contract: "FUT" | "UNITS" | "OPT"; point_value?: number; premium?: number }>

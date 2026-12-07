@@ -133,8 +133,10 @@ def job(jid: str):
 
 # ---------------- charts ----------------
 @app.get("/bars/{symbol}")
-def bars(symbol: str, start: str | None = None, end: str | None = None, tf: str = "5m", indicators: str = ""):
-    """Candles + overlays. indicators="ema:20,vwap,supertrend"."""
+def bars(symbol: str, start: str | None = None, end: str | None = None, tf: str = "5m", indicators: str = "",
+         days: int | None = None):
+    """Candles + overlays. indicators="ema:20,vwap,supertrend". days: calendar days back from the last day
+    (the chart asks for more as you scroll left); default depends on tf."""
     try:
         instruments.get(symbol)
     except KeyError as e:
@@ -143,12 +145,11 @@ def bars(symbol: str, start: str | None = None, end: str | None = None, tf: str 
         last = store.coverage(symbol)["last"]
         if not last:
             return {"symbol": symbol, "bars": [], "overlays": {}}
-        back = {"1m": 3, "3m": 7, "5m": 10, "10m": 20, "15m": 30, "30m": 60, "1h": 120, "D": 400}.get(tf, 10)
+        back = days or {"1m": 3, "3m": 7, "5m": 10, "10m": 20, "15m": 30, "30m": 60, "1h": 120, "D": 400}.get(tf, 10)
         start = (dt.date.fromisoformat(last) - dt.timedelta(days=back)).isoformat()
-    df = store.load_bars(symbol, start, end)
+    df = store.load_resampled(symbol, start, end, "D" if tf == "D" else TIMEFRAMES[tf])   # 5m+ fill gaps from TradingView 5m
     if df.empty:
         return {"symbol": symbol, "bars": [], "overlays": {}}
-    df = resample_daily(df) if tf == "D" else resample(df, TIMEFRAMES[tf])
     ov = {}
     for spec in filter(None, indicators.split(",")):
         name, _, n = spec.partition(":")
@@ -166,9 +167,11 @@ def opening_lines_setup(symbol: str, start: str | None = None, end: str | None =
     if replay:
         if not hub.session:
             return []
-        df = hub.session.history(symbol)
+        return opening_lines.setups(hub.session.history(symbol), bar=hub.session.bm)
     else:
         df = store.load_bars(symbol, start, end)
+        five = store.five_minute_only(symbol, start, end)       # days with only 5-minute bars: 09:15 + 09:20 candles
+        return sorted(opening_lines.setups(df) + opening_lines.setups(five, bar=5), key=lambda x: x["date"])
     return opening_lines.setups(df)
 
 
@@ -202,12 +205,21 @@ def opening_lines_trades(symbol: str, start: str | None = None, end: str | None 
     else:
         df = store.load_bars(symbol, start, end)
         out = opening_lines.simulate(df, symbol, r, capital=capital, contract=contract)
+        five = store.five_minute_only(symbol, start, end)
+        if not five.empty:                                      # days with only 5-minute bars: the 5-minute mode
+            o5 = opening_lines.simulate(five, symbol, opening_lines.Rules.from_dict({**r.as_dict(), "bar": 5}),
+                                        capital=capital, contract=contract)
+            for k in ("signals", "trades"):
+                for x in o5[k]:
+                    x["bar"] = 5
+                out[k] = sorted(out[k] + o5[k], key=lambda x: x.get("time") or x.get("entry_ts") or "")
+            out["predictions"] = opening_lines.prediction_stats(out["signals"])
     for x in out["signals"]:
         x["time_chart"] = _t(pd.Timestamp(x["time"]))
         x["resolved_chart"] = _t(pd.Timestamp(x["resolved_at"])) if x.get("resolved_at") else None
     for x in out["trades"]:
         x["entry_chart"] = _t(pd.Timestamp(x["entry_ts"]))
-        x["signal_chart"] = _t(pd.Timestamp(x["signal_ts"])) - 60 if x.get("signal_ts") else None
+        x["signal_chart"] = _t(pd.Timestamp(x["signal_ts"])) - 60 * x.get("bar", 1) if x.get("signal_ts") else None
         x["exit_chart"] = _t(pd.Timestamp(x["exit_ts"])) if x.get("exit_ts") else None
     for z in out.get("sr_zones", []):
         z["start_chart"], z["until_chart"] = _t(pd.Timestamp(z["start"])), _t(pd.Timestamp(z["until"]))
@@ -265,6 +277,7 @@ class BacktestIn(BaseModel):
     flat_at_session_end: bool = True
     squareoff_time: str = "15:20"
     contract: str = "OPT"
+    bars: str = "1m"            # 1m | 5m (TradingView 5-minute store)
     name: str = ""
 
 
@@ -475,15 +488,15 @@ def replay_days(symbol: str = "NIFTY", n: int = 10):
     if not hub.session:
         raise HTTPException(400, "start a replay first")
     s = hub.session
-    df = store.load_bars(symbol, s.day - dt.timedelta(days=n * 2 + 10), s.day)
+    df = store.load_bars(symbol, s.day - dt.timedelta(days=n * 2 + 10), s.day, tf=s.tf)
     df = df[df["ts"] < s.ts(s.minute)]
     return _day_summaries(df, n)
 
 
 @app.get("/data/days")
 def data_days(symbol: str = "NIFTY"):
-    """Days with data (for date pickers)."""
-    return sorted(store.coverage(symbol)["days"])
+    """Days with data (for date pickers): 1-minute days plus TradingView 5-minute-only days."""
+    return sorted(set(store.coverage(symbol)["days"]) | set(store.coverage(symbol, tf="5m")["days"]))
 
 
 @app.get("/runs/{rid}/day/{day}")
@@ -615,7 +628,8 @@ def replay_bars(symbol: str, tf: str = "1m", indicators: str = ""):
     if not hub.session:
         raise HTTPException(400, "start a replay first")
     df = hub.session.history(symbol)
-    df = resample(df, TIMEFRAMES.get(tf, 1)) if tf != "D" else resample_daily(df)
+    # a 5-minute day can't show smaller candles
+    df = resample(df, max(TIMEFRAMES.get(tf, 1), hub.session.bm)) if tf != "D" else resample_daily(df)
     ov = {}
     for spec in filter(None, indicators.split(",")):
         name, _, n = spec.partition(":")
@@ -928,7 +942,7 @@ async def replay_ws(ws: WebSocket):
                 await _push()
             elif cmd == "advance":   # step N bars at once
                 hub.pause()
-                for _ in range(max(1, min(375, int(msg.get("n", 1))))):
+                for _ in range(max(1, -(-min(375, int(msg.get("n", 1))) // s.bm))):   # n minutes, in bars
                     if s.finished:
                         break
                     s.step()

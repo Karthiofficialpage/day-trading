@@ -27,6 +27,7 @@ if defined RUNNING_URL (
   call :market
   powershell -NoProfile -Command "try{Invoke-WebRequest -UseBasicParsing http://localhost:%RUN_ENGINE_PORT%/health | Out-Null; exit 0}catch{exit 1}"
   if errorlevel 1 start "nselab engine" /min cmd /c "cd /d "%~dp0engine" && uv run uvicorn nselab.api:app --host 127.0.0.1 --port %RUN_ENGINE_PORT% --log-level warning"
+  pushd web & call node scripts\build-extension.mjs & popd
   echo [nselab] Already running. Opening %RUNNING_URL%
   start "" %RUNNING_URL%
   exit /b 0
@@ -83,6 +84,10 @@ start "nselab engine" /min cmd /c "cd /d "%~dp0engine" && uv run uvicorn nselab.
 
 pushd web
 call node scripts\build-if-needed.mjs %ENGINE_PORT% || (echo [nselab] Web build failed, see above. & popd & pause & exit /b 1)
+popd
+rem TradingView extension (tv-extension\dist, loaded once in chrome://extensions): rebuilt on every start
+pushd web
+call node scripts\build-extension.mjs || echo [nselab] TradingView extension build failed, see above. The apps still start.
 popd
 
 echo [nselab] Starting web UI on http://localhost:%WEB_PORT%

@@ -1,5 +1,8 @@
 """Market replay: steps through a historical day minute by minute so you can trade it by hand
-through the simulated broker (Kite-style screen in the web UI)."""
+through the simulated broker (Kite-style screen in the web UI).
+
+A day with no 1-minute bars but TradingView 5-minute bars (data/bars_5m, e.g. June-September 2026)
+replays 5 minutes per step, and the strategy runs in its 5-minute mode (Rules.bar = 5)."""
 from __future__ import annotations
 
 import asyncio
@@ -26,23 +29,11 @@ class ReplaySession:
         self.day_open: dict[str, float] = {}
         self.hi: dict[str, float] = {}
         self.lo: dict[str, float] = {}
-        for sym in symbols_with_data():
-            try:
-                instruments.get(sym)
-            except KeyError:
-                continue
-            df = load_bars(sym, day - dt.timedelta(days=10), day)
-            if df.empty:
-                continue
-            today = df[df["ts"].dt.date == day]
-            before = df[df["ts"].dt.date < day]
-            if today.empty:
-                continue
-            self.bars[sym] = dict(zip(today["ts"], today[["open", "high", "low", "close", "volume"]]
-                                      .itertuples(index=False, name=None)))
-            self.prev_close[sym] = float(before["close"].iloc[-1]) if not before.empty else float(today["open"].iloc[0])
-            self.day_open[sym] = float(today["open"].iloc[0])
-            self.broker.mark(sym, self.prev_close[sym])
+        self.bm = 1                       # minutes per bar: 1, or 5 on a TradingView 5-minute day
+        self._load_day(day)
+        if not self.bars:
+            self.bm = 5
+            self._load_day(day)
         if not self.bars:
             raise ValueError(f"No bars on {day}. Pick a day you have data for.")
         self.minute = OPEN_MIN            # next bar to play (minute of day)
@@ -55,12 +46,40 @@ class ReplaySession:
         self.broker.on_event = lambda kind, p: self._on_event(kind, p)
         self.broker.now = self.ts(self.minute)
         self.auto = None                  # opening_lines.Trader when auto-trading is on
+        self.auto_rules: dict | None = None
         self.rules: dict = {}             # the chart's strategy rules
         self.shadow = None                # the same rules running live, without touching the account
         self.saved_n = 0                  # trades already saved to Results
         self.snaps: dict[int, tuple] = {}   # minute -> state just before that bar played (for going back)
         self.reversing = False            # playing backwards
         self._build_shadow()
+
+    @property
+    def tf(self) -> str:
+        return "5m" if self.bm == 5 else "1m"
+
+    def _rules(self, rules: dict | None):
+        from .opening_lines import Rules
+        return Rules.from_dict({**(rules or {}), "bar": self.bm})
+
+    def _load_day(self, day: dt.date) -> None:
+        for sym in symbols_with_data(self.tf):
+            try:
+                instruments.get(sym)
+            except KeyError:
+                continue
+            df = load_bars(sym, day - dt.timedelta(days=10), day, tf=self.tf)
+            if df.empty:
+                continue
+            today = df[df["ts"].dt.date == day]
+            before = df[df["ts"].dt.date < day]
+            if today.empty:
+                continue
+            self.bars[sym] = dict(zip(today["ts"], today[["open", "high", "low", "close", "volume"]]
+                                      .itertuples(index=False, name=None)))
+            self.prev_close[sym] = float(before["close"].iloc[-1]) if not before.empty else float(today["open"].iloc[0])
+            self.day_open[sym] = float(today["open"].iloc[0])
+            self.broker.mark(sym, self.prev_close[sym])
 
     def _on_event(self, kind: str, p: dict) -> None:
         self.events.append({"kind": kind, **p})
@@ -81,11 +100,11 @@ class ReplaySession:
 
     def set_auto(self, rules: dict | None, symbol: str = "NIFTY") -> None:
         """Switch the strategy's automatic orders on (rules) or off (None) mid-replay."""
-        from .opening_lines import Rules, Trader
+        from .opening_lines import Trader
         if rules is None:
-            self.auto = None
+            self.auto, self.auto_rules = None, None
             return
-        if self.auto is not None and self.auto.symbol == symbol and self.auto.r.as_dict() == Rules.from_dict(rules).as_dict():
+        if self.auto is not None and self.auto.symbol == symbol and self.auto_rules == self._rules(rules).as_dict():
             return
         # Testing mode (user, 2026-12-05): the account follows the rules as if they had run from the
         # start of this replay, so the orders always match the signals. Go back to the start, switch the
@@ -93,9 +112,9 @@ class ReplaySession:
         now, start = self.minute, self.earliest
         if now > start:
             self.rewind_to(start)
-        t = Trader(self.broker, symbol, Rules.from_dict(rules))
+        t = Trader(self.broker, symbol, self._rules(rules))
         t.warm(self.history(symbol))   # earlier days too: the previous close and yesterday's value area
-        self.auto = t
+        self.auto, self.auto_rules = t, self._rules(rules).as_dict()
         self.set_rules(rules, symbol)
         while self.minute < now and not self.finished:
             self.step()
@@ -105,11 +124,11 @@ class ReplaySession:
     def _build_shadow(self, symbol: str = "NIFTY") -> None:
         """Run the rules minute by minute alongside the replay, in their own paper account, so the chart
         shows exactly what they would have done live: signals appear only when a candle closes."""
-        from .opening_lines import Rules, Trader
+        from .opening_lines import Trader
         if symbol not in self.bars:
             return
         b = SimBroker(self.broker.opening_capital, contract=self.broker.contract)
-        t = Trader(b, symbol, Rules.from_dict(self.rules))
+        t = Trader(b, symbol, self._rules(self.rules))
         hist = self.history(symbol)
         t.warm(hist[hist["ts"].dt.date < self.day])           # earlier days: only last close and no trades
         for row in hist[hist["ts"].dt.date == self.day].itertuples(index=False):   # today so far, bar by bar
@@ -158,6 +177,7 @@ class ReplaySession:
     def rewind_to(self, minute: int) -> dict:
         """Go back to the moment before bar `minute` played: orders, fills, positions and P&L after it are
         undone, as if the replay had been paused there."""
+        minute = OPEN_MIN + (minute - OPEN_MIN) // self.bm * self.bm      # the bar that minute belongs to
         target = max(self.earliest, min(minute, self.minute))
         if target < self.minute and target in self.snaps:
             b, auto, shadow, hi, lo, rules, n = copy.deepcopy(self.snaps[target])
@@ -172,10 +192,10 @@ class ReplaySession:
         return self.tick(False)
 
     def back(self, n: int = 1) -> dict:
-        return self.rewind_to(self.minute - max(1, n))
+        return self.rewind_to(self.minute - max(self.bm, n))          # n minutes (at least one bar)
 
     def step(self) -> dict:
-        """Play one 1-minute bar for every symbol."""
+        """Play one bar (1 minute, or 5 on a TradingView 5-minute day) for every symbol."""
         if self.finished:
             self.playing = False
             return self.tick(True)
@@ -201,7 +221,7 @@ class ReplaySession:
             self.lo[sym] = min(self.lo.get(sym, l), l)
             new_bars[sym] = {"time": _t(ts), "open": round(o, 2), "high": round(h, 2), "low": round(l, 2),
                              "close": round(c, 2), "volume": int(v)}
-        self.minute += 1
+        self.minute += self.bm
         b.now = self.ts(self.minute)
         if self.minute >= self.squareoff_min:
             if any(p.qty for (s, prod), p in b.positions.items() if prod == "MIS") or \
@@ -243,11 +263,12 @@ class ReplaySession:
                 "orders": self.broker.orders_view(), "positions": self.broker.positions_view(),
                 "funds": self.broker.funds(), "trades": [t.as_dict() for t in self.broker.trades],
                 "auto": self.auto.r.as_dict() if self.auto else None, "practice": self.practice,
+                "bar_minutes": self.bm,
                 "contract": {sym: self.broker.ins(sym).as_dict() for sym in self.bars}}
 
     def history(self, symbol: str, days_back: int = 3) -> pd.DataFrame:
         """Bars up to the replay clock: earlier days in full + today up to now."""
-        df = load_bars(symbol, self.day - dt.timedelta(days=days_back + 4), self.day)
+        df = load_bars(symbol, self.day - dt.timedelta(days=days_back + 4), self.day, tf=self.tf)
         return df[df["ts"] < self.ts(self.minute)]
 
 

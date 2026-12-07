@@ -39,11 +39,12 @@ def _candle(row: pd.Series) -> dict:
     }
 
 
-def day_setup(day: pd.DataFrame) -> dict | None:
-    """Setup for one day of 1-minute bars. None until both opening candles exist."""
+def day_setup(day: pd.DataFrame, bar: int = 1) -> dict | None:
+    """Setup for one day of bars. None until both opening candles exist.
+    bar=5 (days we only have TradingView 5-minute bars for): the opening candles are 09:15 and 09:20."""
     mins = day["ts"].dt.hour * 60 + day["ts"].dt.minute
     c1 = day[mins == FIRST]
-    c2 = day[mins == SECOND]
+    c2 = day[mins == OPEN_MIN + bar]
     if c1.empty or c2.empty:
         return None
     a, b = _candle(c1.iloc[0]), _candle(c2.iloc[0])
@@ -62,16 +63,17 @@ def day_setup(day: pd.DataFrame) -> dict | None:
         "doji": doji,
         "start": start,
         "source": source,  # which side of the 1st candle the line came from
+        "bar": bar,        # opening candle size in minutes
     }
 
 
-def setups(df: pd.DataFrame) -> list[dict]:
-    """Setup for every day in a frame of 1-minute bars (ts, open, high, low, close)."""
+def setups(df: pd.DataFrame, bar: int = 1) -> list[dict]:
+    """Setup for every day in a frame of bars (ts, open, high, low, close), `bar` minutes each."""
     if df.empty:
         return []
     out = []
     for _, day in df.groupby(df["ts"].dt.date, sort=True):
-        s = day_setup(day)
+        s = day_setup(day, bar)
         if s:
             out.append(s)
     return out
@@ -116,7 +118,7 @@ def zone(close: float, start: float, step: float = 50, band: float = 15) -> int 
 #   as a MARKET order and fills at the next candle's open (plus slippage) - "next_open", the default.
 #   "signal_close" fills at the signal candle's close: an ideal, slightly optimistic reference.
 
-from dataclasses import asdict, dataclass, fields  # noqa: E402
+from dataclasses import asdict, dataclass, fields, replace  # noqa: E402
 
 from .instruments import round_tick  # noqa: E402
 from .extra_rules import LevelBreak, Scalp  # noqa: E402
@@ -147,6 +149,9 @@ class Rules:
                                    # | line: the previous close was on the near side of the level's band line
                                    #   (Finance Trends E1: "the close must cross that line on this candle")
     timeframe: int = 1             # candle size in minutes that the rule reads
+    bar: int = 1                   # minutes per input bar: 1, or 5 on days we only have TradingView 5-minute
+                                   #   bars for. With 5 the starting line comes from the 09:15 and 09:20 candles,
+                                   #   rules read 5-minute (or larger) candles and fills happen at 5-minute opens
     direction: str = "both"        # both | long | short
     # E1 filters, from the Finance Trends rule book (all off by default)
     entry_min: float = 0.0         # E8: the close at least this many points past the level (0 = just the band)
@@ -339,6 +344,12 @@ class Trader:
 
     def __init__(self, broker, symbol: str, rules: Rules, sessions=None, flat_at_session_end: bool = False,
                  lot_size: int | None = None):
+        bm = max(1, int(rules.bar))
+        if bm > 1:                              # candles can't be smaller than the bars we have
+            up = lambda n: max(bm, -(-int(n) // bm) * bm)
+            rules = replace(rules, timeframe=up(rules.timeframe), va_timeframe=up(rules.va_timeframe),
+                            entry_scalp=False)  # the scalp reads 1-minute candles
+        self.bm = bm
         self.b, self.symbol, self.r = broker, symbol, rules
         self.lot = lot_size or broker.ins(symbol).lot_size
         self.sessions = sessions
@@ -422,7 +433,7 @@ class Trader:
 
     def _track_zone(self, close: float, close_min: int) -> None:
         s = self.setup
-        if s and s["start"] is not None and close_min > OPEN_MIN + 2:
+        if s and s["start"] is not None and close_min > OPEN_MIN + 2 * self.bm:
             z = zone(close, s["start"], self.r.step, self.r.band)
             if z is not None:
                 self.prev_zone = z
@@ -435,7 +446,7 @@ class Trader:
                 self._new_day(ts.date())
             self.minute_bars.append((ts, row.open, row.high, row.low, row.close))
             self._maybe_setup()
-            close_min = ts.hour * 60 + ts.minute + 1
+            close_min = ts.hour * 60 + ts.minute + self.bm
             if self.scalp is not None:
                 self.scalp.on_minute(close_min - 1, row.open, row.high, row.low, row.close, OPEN_MIN)
             if (close_min - OPEN_MIN) % self.r.timeframe == 0:
@@ -448,7 +459,7 @@ class Trader:
     def _maybe_setup(self) -> None:
         if self.setup is None and len(self.minute_bars) >= 2:
             df = pd.DataFrame(self.minute_bars[:2], columns=["ts", "open", "high", "low", "close"])
-            self.setup = day_setup(df)
+            self.setup = day_setup(df, self.bm)
 
     # ---------- main hook ----------
     def on_bar(self, ts: pd.Timestamp, bar: tuple, fills=()) -> None:
@@ -458,14 +469,14 @@ class Trader:
             # trade must not run into the next morning, so square it off at the last close of its day
             if self.minute_bars and self.r.product == "MIS" and (self._pos() or self.legs or self.pending):
                 last_ts, *_x, last_c = self.minute_bars[-1]
-                self._flatten(last_ts + pd.Timedelta(minutes=1), last_c, "auto square-off (day end)")
+                self._flatten(last_ts + pd.Timedelta(minutes=self.bm), last_c, "auto square-off (day end)")
             self._new_day(ts.date())
         self._on_fills(ts, bar, fills)
         self.minute_bars.append((ts, o, h, l, c))
         self._maybe_setup()
-        close_min = ts.hour * 60 + ts.minute + 1
+        close_min = ts.hour * 60 + ts.minute + self.bm
         b = self.b
-        b.now = ts + pd.Timedelta(minutes=1)
+        b.now = ts + pd.Timedelta(minutes=self.bm)
         # time exits
         if (self._pos() or self.legs) and close_min >= _hm(self.r.squareoff) and self.r.product == "MIS":
             self._flatten(b.now, c, "auto square-off 15:20")
@@ -498,19 +509,19 @@ class Trader:
                 self._enter(ts, sig, self._chunk(self.r.va_timeframe), close_min, self.r.va_timeframe)
 
     def _chunk(self, n: int) -> tuple:
-        chunk = self.minute_bars[-n:]
+        chunk = self.minute_bars[-max(1, n // self.bm):]
         return chunk[0][1], max(x[2] for x in chunk), min(x[3] for x in chunk), chunk[-1][4]
 
     def _va_signal(self, close_min: int) -> dict | None:
         """Feed the closed value-area candle to V1-V4."""
         r = self.r
         n = r.va_timeframe
-        if len(self.minute_bars) < n:
+        if len(self.minute_bars) < n // self.bm:
             return None
         if r.va_profile == "developing":
             if close_min < OPEN_MIN + 60:                       # the first hour builds the profile
                 return None
-            va = profile(self.minute_bars[:-n], r.va_bucket, r.va_pct)
+            va = profile(self.minute_bars[:-(n // self.bm)], r.va_bucket, r.va_pct)
         elif self.va is None:
             va = profile(self.prev_bars, r.va_bucket, r.va_pct) if self.prev_bars else None
         else:
@@ -540,7 +551,7 @@ class Trader:
             if a["next_checked"] or a.get("signal_close") is None:
                 continue
             tf = a["tf"]
-            if (close_min - OPEN_MIN) % tf or ts + pd.Timedelta(minutes=1) <= a["since"]:
+            if (close_min - OPEN_MIN) % tf or ts + pd.Timedelta(minutes=self.bm) <= a["since"]:
                 continue
             a["next_checked"] = True
             d = 1 if a["long"] else -1
@@ -592,7 +603,7 @@ class Trader:
         self.tf_c.append(c)
         self.tf_t.append((pd.Timestamp(self.day) + pd.Timedelta(minutes=close_min - r.timeframe)).isoformat())
         self.third, self.lb_sig = None, None
-        if not s or s["start"] is None or close_min <= OPEN_MIN + 2:
+        if not s or s["start"] is None or close_min <= OPEN_MIN + 2 * self.bm:
             return
         i = len(self.tf_c) - 1
         if r.sr_zones:
@@ -645,7 +656,7 @@ class Trader:
         s = self.setup
         if not s or s["start"] is None:                                   # 1. setup gate
             return
-        if close_min <= OPEN_MIN + 2:                                     # opening candles set the line
+        if close_min <= OPEN_MIN + 2 * self.bm:                                     # opening candles set the line
             return
         o, h, l, c = bar
         tf = r.timeframe
@@ -703,11 +714,11 @@ class Trader:
         sig = {**sig, "rule": "E1"}
         skip = self._e1_filter(sig, bar, close_min)
         if skip:
-            return self._log({**sig, "time": (ts + pd.Timedelta(minutes=1 - tf)).isoformat(),
-                              "closed_at": (ts + pd.Timedelta(minutes=1)).isoformat()}, "skipped", reason=skip)
+            return self._log({**sig, "time": (ts + pd.Timedelta(minutes=self.bm - tf)).isoformat(),
+                              "closed_at": (ts + pd.Timedelta(minutes=self.bm)).isoformat()}, "skipped", reason=skip)
         if r.confirm != "off":                                             # E10: wait for the next candle
-            self.confirm_wait = {**sig, "time": (ts + pd.Timedelta(minutes=1 - tf)).isoformat(),
-                                 "closed_at": (ts + pd.Timedelta(minutes=1)).isoformat()}
+            self.confirm_wait = {**sig, "time": (ts + pd.Timedelta(minutes=self.bm - tf)).isoformat(),
+                                 "closed_at": (ts + pd.Timedelta(minutes=self.bm)).isoformat()}
             return
         self._enter(ts, sig, bar, close_min, tf)
 
@@ -742,7 +753,7 @@ class Trader:
     def _scalp_entry(self, ts, sig: dict, bar, close_min: int) -> None:
         """SC5 guard and one scalp at a time, then the usual gates."""
         r = self.r
-        sig = {**sig, "time": ts.isoformat(), "closed_at": (ts + pd.Timedelta(minutes=1)).isoformat()}
+        sig = {**sig, "time": ts.isoformat(), "closed_at": (ts + pd.Timedelta(minutes=self.bm)).isoformat()}
         open_ = self._open_legs()
         if any(a.get("rule") == "SC" for a in open_):
             return self._log(sig, "skipped", reason="SC: a scalp is already open")
@@ -756,8 +767,8 @@ class Trader:
     def _enter(self, ts, sig, bar, close_min, tf) -> None:
         """Gates 2-7 and the entry order, for a signal from any entry rule."""
         r, b = self.r, self.b
-        sig = {**sig, "time": (ts + pd.Timedelta(minutes=1) - pd.Timedelta(minutes=tf)).isoformat(),
-               "closed_at": (ts + pd.Timedelta(minutes=1)).isoformat()}
+        sig = {**sig, "time": (ts + pd.Timedelta(minutes=self.bm) - pd.Timedelta(minutes=tf)).isoformat(),
+               "closed_at": (ts + pd.Timedelta(minutes=self.bm)).isoformat()}
         if not (_hm(r.entry_from) <= close_min <= _hm(r.entry_until)):   # 2. time gate
             return self._log(sig, "skipped", reason="outside entry hours")
         if self.sessions:                                                 # 3. session gate
@@ -962,6 +973,10 @@ def grade(signals: list[dict], df: pd.DataFrame, rules: Rules, live: bool = Fals
     if df.empty or not signals:
         return signals
     sq = _hm(rules.squareoff)
+    bm = max(1, int(rules.bar))
+    if bm > 1:
+        up = lambda n: max(bm, -(-int(n) // bm) * bm)
+        rules = replace(rules, timeframe=up(rules.timeframe), va_timeframe=up(rules.va_timeframe))
     days = {d: g for d, g in df.groupby(df["ts"].dt.date)}
     last_ts = df["ts"].iloc[-1]
     for s in signals:
@@ -979,7 +994,7 @@ def grade(signals: list[dict], df: pd.DataFrame, rules: Rules, live: bool = Fals
         waiting = rules.stop == "points" and rules.wait_candles > 0 and rule == "E1"
         live_stop = s.get("hard_stop") if waiting else stop       # what can stop us out right now
         candles, checked = 0, not waiting
-        next_tf = rules.va_timeframe if rule.startswith("V") else 1 if rule == "SC" else rules.timeframe
+        next_tf = rules.va_timeframe if rule.startswith("V") else bm if rule == "SC" else rules.timeframe
         next_done = bracket or not rules.next_close_exit
         fill_mode = "touch" if bracket else rules.target_fill
         band_line = None if s.get("target") is None else s["target"] - d * rules.band
@@ -998,12 +1013,12 @@ def grade(signals: list[dict], df: pd.DataFrame, rules: Rules, live: bool = Fals
             if hit_tgt:
                 outcome, at, pts = "right", row.ts, abs(tgt - ref)
                 break
-            if not next_done and (row.ts.hour * 60 + row.ts.minute + 1 - OPEN_MIN) % next_tf == 0:
+            if not next_done and (row.ts.hour * 60 + row.ts.minute + bm - OPEN_MIN) % next_tf == 0:
                 next_done = True                 # next-candle exit: the first candle after the signal
                 if (row.close - ref) * d < 0:
                     outcome, at, pts = "wrong", row.ts, (row.close - ref) * d
                     break
-            if (row.ts.hour * 60 + row.ts.minute + 1 - OPEN_MIN) % rules.timeframe == 0:   # a candle closed
+            if (row.ts.hour * 60 + row.ts.minute + bm - OPEN_MIN) % rules.timeframe == 0:   # a candle closed
                 candles += 1
                 if tgt is not None and fill_mode == "close" and (row.close - tgt) * d >= 0:
                     outcome, at, pts = "right", row.ts, (row.close - ref) * d
@@ -1037,7 +1052,7 @@ def grade(signals: list[dict], df: pd.DataFrame, rules: Rules, live: bool = Fals
                     pts = (g.iloc[-1]["close"] - ref) if long_ else (ref - g.iloc[-1]["close"])
         s.update({"outcome": outcome, "resolved_at": at.isoformat() if at is not None else None,
                   "outcome_points": round(float(pts), 2), "mfe": round(float(mfe), 2), "mae": round(float(mae), 2),
-                  "minutes": int((at - t0).total_seconds() // 60) + 1 if at is not None else None})
+                  "minutes": int((at - t0).total_seconds() // 60) + bm if at is not None else None})
     return signals
 
 

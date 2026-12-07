@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { Layers, Play } from "lucide-react"
+import { CircleCheck, CircleX, Layers, Play, Trophy } from "lucide-react"
 import { CartesianGrid, Line, LineChart, ReferenceLine, XAxis, YAxis } from "recharts"
 import { toast } from "sonner"
 
@@ -58,7 +58,7 @@ export default function Compare() {
 
   const load = React.useCallback(() => api<RunListItem[]>("/runs").then((r) => {
     setRuns(r)
-    setSel((s) => (s.length ? s : r.slice(0, 3).map((x) => x.id)))
+    setSel((s) => (s.length ? s : r.slice(0, 4).map((x) => x.id)))
     setBase((b) => b ?? r[0]?.id)
   }), [])
   React.useEffect(() => { load().catch(() => {}) }, [load])
@@ -102,6 +102,19 @@ export default function Compare() {
       setJob(null)
     }
   }
+
+  // which one to follow: a run must make money in the first half of its days AND in the second half
+  // (a setting tuned on one stretch of the market often fails on the next), then the most money wins
+  const follow = chosen.map((r) => {
+    const d = [...(curves[r.id] ?? [])].sort((a, b) => a.date.localeCompare(b.date))
+    const mid = Math.floor(d.length / 2)
+    const sum = (x: DailyRow[]) => x.reduce((a, y) => a + y.net, 0)
+    const first = sum(d.slice(0, mid)), second = sum(d.slice(mid))
+    return { r, ready: d.length > 1, first, second, split: d[mid]?.date, both: first > 0 && second > 0 }
+  })
+  const ready = follow.length > 0 && follow.every((f) => f.ready)
+  const passed = follow.filter((f) => f.both).sort((a, b) => b.r.summary.net - a.r.summary.net)
+  const pick = passed[0] ?? [...follow].sort((a, b) => Math.min(b.first, b.second) - Math.min(a.first, a.second))[0]
 
   const best = (fn: (r: RunListItem) => number | null) => {
     const vals = chosen.map(fn).filter((v): v is number => v != null)
@@ -166,6 +179,65 @@ export default function Compare() {
           </CardFooter>
         </Card>
       </div>
+
+      {chosen.length > 0 && ready && pick && (
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2"><Trophy className="size-4" /> Which one to follow</CardTitle>
+            <CardDescription>
+              Each run is split into the first and second half of its days. To be worth following, it has to make money in both halves,
+              not just in total. Among those, the most money wins. Past results only: no guarantee for the next days.
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className={cn("rounded-lg border p-4", passed.length ? "bg-profit-muted" : "bg-muted/40")}>
+              {passed.length ? (
+                <p className="text-sm">
+                  <span className="font-semibold">Follow: {label(pick.r)}.</span> Following it from {fmtDate(pick.r.start)} to {fmtDate(pick.r.end)}
+                  {" "}would have made <span className={cn("num font-semibold", pnlClass(pick.r.summary.net))}>{signedInr(pick.r.summary.net, 0)}</span>
+                  {" "}after charges ({pick.r.summary.trades} trades, {pick.r.summary.win_rate?.toFixed(1)}% won, worst drop {signedInr(pick.r.summary.max_drawdown, 0)}).
+                </p>
+              ) : (
+                <p className="text-sm">
+                  <span className="font-semibold">None of these made money in both halves, so none is a clear one to follow yet.</span> The closest is{" "}
+                  <span className="font-semibold">{label(pick.r)}</span>: <span className={cn("num", pnlClass(pick.first))}>{signedInr(pick.first, 0)}</span> then{" "}
+                  <span className={cn("num", pnlClass(pick.second))}>{signedInr(pick.second, 0)}</span>, <span className={cn("num font-semibold", pnlClass(pick.r.summary.net))}>{signedInr(pick.r.summary.net, 0)}</span> in total.
+                </p>
+              )}
+            </div>
+            <TableFrame>
+              <Table className="num">
+                <TableHeader>
+                  <TableRow>
+                    <TableHead>Run</TableHead>
+                    <TableHead className="text-right">First half</TableHead>
+                    <TableHead className="text-right">Second half</TableHead>
+                    <TableHead className="text-right">If you had followed it</TableHead>
+                    <TableHead className="text-right">Win rate</TableHead>
+                    <TableHead className="text-right">Both halves</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {[...follow].sort((a, b) => Number(b.both) - Number(a.both) || b.r.summary.net - a.r.summary.net).map((f) => (
+                    <TableRow key={f.r.id} className={cn(f.r.id === pick.r.id && "font-semibold")}>
+                      <TableCell>{label(f.r)}</TableCell>
+                      <TableCell className={cn("text-right", pnlClass(f.first))}>{signedInr(f.first, 0)}</TableCell>
+                      <TableCell className={cn("text-right", pnlClass(f.second))}>{signedInr(f.second, 0)}<span className="text-muted-foreground ml-1 text-xs font-normal">from {fmtDate(f.split ?? "", { day: "numeric", month: "short" })}</span></TableCell>
+                      <TableCell className={cn("text-right", pnlClass(f.r.summary.net))}>{signedInr(f.r.summary.net, 0)}</TableCell>
+                      <TableCell className="text-right">{f.r.summary.win_rate != null ? `${f.r.summary.win_rate.toFixed(1)}%` : "—"}</TableCell>
+                      <TableCell className="text-right">
+                        {f.both
+                          ? <Badge variant="outline" className="text-profit"><CircleCheck /> Yes</Badge>
+                          : <Badge variant="outline" className="text-loss"><CircleX /> No</Badge>}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableFrame>
+          </CardContent>
+        </Card>
+      )}
 
       {chosen.length > 0 && (
         <Card>

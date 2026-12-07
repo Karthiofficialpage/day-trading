@@ -30,6 +30,27 @@ It then opens your browser. You need Node.js LTS: the script installs it with Ho
 | **Compare** | Overlay runs and compare them side by side, or sweep one setting (sessions, timeframe, strategy, target, stop, …). |
 | **Data** | Check what the CSV covers, re-import, or upload a replacement CSV. |
 
+## Studies on TradingView (Chrome extension)
+
+`tv-extension/` draws the chart's studies on TradingView's own charts at tradingview.com, one day at a time: the **active day**, the last day on screen. While you trade that is today; scroll or jump to an old date (or use bar replay) and the studies move to that day. Only that day and the one before it are read and worked out, and the drawing stays inside that day's stretch of the chart, so it stays fast and the other days stay clean. A small "NSE Lab · date" tag at the bottom says which day it is. If TradingView hasn't loaded that day's open or the day before yet, the extension asks it for more history, as scrolling left would. It uses the same code as the Strategy Lab chart (`web/components/charts/`), so the two match:
+
+- **Smart money:** BOS / CHoCH, swing labels, order blocks (fresh / tested / broken), fair value gaps
+- **Value area:** yesterday's (or today's developing) POC, VAH, VAL and profile rows; the TPO profile
+- **Opening lines:** starting line, the 50-point levels with their ±15 bands, and real moves past a band
+
+`start.command` / `start.sh` / `start.bat` build it into `tv-extension/dist` every time they run. Load it in Chrome once:
+
+1. Open `chrome://extensions` and turn on **Developer mode** (top right).
+2. Click **Load unpacked** and pick the `tv-extension/dist` folder.
+3. Open or refresh a TradingView chart. The extension's button (puzzle-piece menu, pin it) switches each study on or off.
+
+After that, every start rebuilds it and the loaded extension picks up the new build within a minute by itself, already-open TradingView tabs included. It reads the bars TradingView has loaded and draws over the price pane; it adds nothing to your layout (no drawings, no indicators) and sends nothing anywhere. It relies on TradingView's page internals, so a TradingView update can break it until it is adjusted.
+
+Two things work a little differently from the Strategy Lab:
+
+- **Opening lines** come from the 09:15 and 09:16 one-minute candles. Open each day once on the 1-minute chart; the extension remembers it and then shows the lines on every timeframe. (Checked against the engine for 4 Dec 2026: same starting line, and the same value area on the 1-minute chart.)
+- **Value area** counts the candles of the chart's timeframe. The Strategy Lab counts 1-minute candles, so the 1-minute chart gives the same POC / VAH / VAL.
+
 ## Market Lab (a second app, port 8820)
 
 `market-lab/` holds [heysanjeevv/market-lab](https://github.com/heysanjeevv/market-lab) (MIT): an NSE dashboard with Smart Money (every F&O stock's move since the open), a Sector Map, charts with smart-money layers, research notes and a 23-strategy swing backtest. It is a separate Python app with no login: it reads public data (NSE's website, Yahoo Finance, Google News, Wikipedia) from your computer.
@@ -51,7 +72,7 @@ Put 1-minute CSV files in the `data/` folder and name each one after the instrum
 
 - **Columns:** `date` (or `timestamp`, or `date` + `time`), `open`, `high`, `low`, `close`, `volume`. Times are IST.
 - **Importing:** the engine imports new or changed files when it starts. You can also import from the Data page, which shows a coverage calendar of missing and partial days.
-- **From TradingView:** `uv run python -m nselab.data.tv_fetch` opens Chrome on TradingView. You sign in there yourself, then it pulls 1-minute bars as far back as your plan allows (about 5,000 bars without a login, more on paid plans) into `data/tradingview/` and imports them. The bars come from the chart's own feed, not from Chrome storage, which holds no bar history. Run `uv sync --group tv` once first.
+- **From TradingView:** `uv run --group tv python -m nselab.data.tv_fetch` opens Chrome on TradingView. You sign in there yourself, then it pulls 1-minute bars as far back as your plan allows (about 5,000 bars without a login, more on paid plans) into `data/tradingview/` and imports them. The bars come from the chart's own feed, not from Chrome storage, which holds no bar history. Add `--interval 5` for TradingView's own 5-minute bars, which go back further (about 6 months on Pro). They're kept the same way, in `data/tradingview_5m/` and `data/bars_5m/`. Days that have only 5-minute bars (June–September 2026) show up in the Replay day picker: they play 5 minutes per step, the chart shows a **5-min data** badge, and the strategy runs on 5-minute candles with the starting line from the 09:15 and 09:20 candles. The Lab can backtest on them too (`bars: "5m"`).
 - **How NIFTY is traded:** as a futures contract (lot 65, futures margin and charges), filled at the index price as a proxy.
 
 ## Opening lines and the Finance Trends rules
@@ -92,7 +113,8 @@ To add a strategy, create a subclass of `Strategy` with a `signals()` method and
 ```bash
 cd engine
 uv run python -m nselab.data.cli import                         # import new/changed CSVs from data/
-uv run python -m nselab.data.tv_fetch                           # pull 1-min bars from TradingView (you sign in)
+uv run --group tv python -m nselab.data.tv_fetch                # pull 1-min bars from TradingView (you sign in)
+uv run --group tv python -m nselab.data.tv_fetch --interval 5   # same for 5-min bars
 uv run python -m nselab.data.cli gaps NIFTY --start 2026-01-01  # missing / partial days
 uv run --group dev pytest                                       # engine tests
 ```

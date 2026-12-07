@@ -38,6 +38,7 @@ class BacktestConfig:
     slippage_pct: float = 0.01
     flat_at_session_end: bool = True
     squareoff_time: str = "15:20"
+    bars: str = "1m"                 # 1m: our 1-minute store | 5m: TradingView's 5-minute bars (data/bars_5m)
     contract: str = "OPT"            # OPT: ATM options (default, user 2026-12-05) | FUT (lots) | UNITS (single units, equity MIS rules)
     name: str = ""
 
@@ -52,7 +53,8 @@ class Backtest:
         self.progress = progress
         self.strategy = make(cfg.strategy, cfg.params)
         self.sessions = parse_sessions(cfg.sessions)
-        self.tf_min = TIMEFRAMES[cfg.timeframe]
+        self.bm = 5 if cfg.bars == "5m" else 1            # minutes per stored bar
+        self.tf_min = max(TIMEFRAMES[cfg.timeframe], self.bm)
         h, m = cfg.squareoff_time.split(":")
         self.squareoff_min = int(h) * 60 + int(m)
         self.broker = SimBroker(cfg.capital, cfg.slippage_pct, contract=cfg.contract)
@@ -68,10 +70,10 @@ class Backtest:
         out = {}
         for sym in self.cfg.symbols:
             instruments.get(sym)
-            bars = load_bars(sym, start.date(), self.cfg.end)
+            bars = load_bars(sym, start.date(), self.cfg.end, tf=self.cfg.bars)
             if bars.empty:
                 continue
-            months = read_meta(sym)["months"]
+            months = read_meta(sym, self.cfg.bars)["months"]
             self.sources[sym] = {months.get(m, "?") for m in bars["ts"].dt.strftime("%Y-%m").unique()}
             tf = resample(bars, self.tf_min)
             tf["atr"] = atr(tf, 14)
@@ -148,8 +150,8 @@ class Backtest:
                     for f in b.process_bar(sym, ts, *bar):
                         if f.tag == "entry":
                             self._on_entry_fill(sym, f)
-                b.now = ts + pd.Timedelta(minutes=1)
-                close_min = m + 1
+                b.now = ts + pd.Timedelta(minutes=self.bm)
+                close_min = m + self.bm
                 for sym, r in rows.items():
                     bar = r.get(ts)
                     if bar is None:
@@ -177,7 +179,7 @@ class Backtest:
             # end of day safety: nothing intraday survives the day
             for sym in list(rows):
                 if b.net_qty(sym) and self.cfg.product == "MIS":
-                    b.square_off(sym, last_ts + pd.Timedelta(minutes=1), reason="end of data")
+                    b.square_off(sym, last_ts + pd.Timedelta(minutes=self.bm), reason="end of data")
                 for o in list(b.orders.values()):
                     if o.symbol == sym and o.status in ("OPEN", "TRIGGER PENDING"):
                         b.cancel_order(o.id, "end of day")
@@ -192,6 +194,7 @@ class Backtest:
         b = self.broker
         rules = self.strategy.rules()
         rules.product = self.cfg.product
+        rules.bar = self.bm
         # size comes from the Lab's Capital & sizing card: fixed lots/units, otherwise as many as margin allows
         if self.cfg.sizing == "fixed_qty":
             rules.size, rules.lots = "fixed", max(1, int(self.cfg.sizing_value))
@@ -201,10 +204,10 @@ class Backtest:
         start = pd.Timestamp(self.cfg.start)
         for sym in self.cfg.symbols:
             instruments.get(sym)
-            bars = load_bars(sym, (start - pd.Timedelta(days=5)).date(), self.cfg.end)
+            bars = load_bars(sym, (start - pd.Timedelta(days=5)).date(), self.cfg.end, tf=self.cfg.bars)
             if bars.empty:
                 continue
-            months = read_meta(sym)["months"]
+            months = read_meta(sym, self.cfg.bars)["months"]
             self.sources[sym] = {months.get(m, "?") for m in bars["ts"].dt.strftime("%Y-%m").unique()}
             sessions = None if self.cfg.sessions in ("", "all", "full", None) else self.sessions
             t = Trader(b, sym, rules, sessions=sessions, flat_at_session_end=self.cfg.flat_at_session_end)
@@ -222,7 +225,7 @@ class Backtest:
                     t.on_bar(row.ts, bar, fills)
                     eq_ts.append(row.ts)
                     eq_val.append(b.equity())
-                last = g["ts"].iloc[-1] + pd.Timedelta(minutes=1)
+                last = g["ts"].iloc[-1] + pd.Timedelta(minutes=self.bm)
                 if b.has_open(sym):
                     b.square_off(sym, last, reason="end of data")
                 for o in list(b.orders.values()):

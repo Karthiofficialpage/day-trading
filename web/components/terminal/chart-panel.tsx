@@ -19,11 +19,15 @@ import { pct, pnlClass, price } from "@/lib/format"
 import { onBar, useReplay } from "@/lib/replay-store"
 import { DEFAULT_SESSIONS } from "@/lib/sessions"
 import { TradeDetails } from "@/components/terminal/trade-details"
+
+/** Calendar days of history the chart loads at first, per candle size (the engine's default too). */
+const HISTORY_DAYS: Record<string, number> = { "1m": 3, "3m": 7, "5m": 10, "10m": 20, "15m": 30, "30m": 60, "1h": 120, D: 400 }
 import { engineRules, publishOpening, publishPlan, selectTrade, useScrollAsk, useSelectedTrade, useToolbox, type OpeningSetup, type StrategyPlan } from "@/lib/toolbox"
 import { useInstruments } from "@/lib/use-instruments"
 import { cn } from "@/lib/utils"
 
 const TFS = ["1m", "3m", "5m", "15m", "1h"]
+const TF_MINUTES: Record<string, number> = { "1m": 1, "3m": 3, "5m": 5, "15m": 15, "1h": 60 }
 const TF_SECONDS: Record<string, number> = { "1m": 60, "3m": 180, "5m": 300, "15m": 900, "1h": 3600 }
 const INDICATORS = [
   { key: "ema:9", label: "EMA 9" },
@@ -37,6 +41,13 @@ export function ChartPanel({ symbol }: { symbol: string }) {
   const t = useReplay()
   const { bySymbol } = useInstruments()
   const [tf, setTf] = React.useState("1m")
+  // a day we only have TradingView 5-minute bars for: no 1m / 3m candles
+  const barMin = t?.bar_minutes ?? 1
+  const tooSmall = (x: string) => barMin > 1 && (TF_MINUTES[x] ?? 1) < barMin
+  React.useEffect(() => {
+    if (tooSmall(tf)) setTf("5m")
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [barMin, tf])
   const [inds, setInds] = React.useState<string[]>(["vwap", "ema:20"])
   const [bars, setBars] = React.useState<Bar[]>([])
   const [ov, setOv] = React.useState<Record<string, LinePoint[]>>({})
@@ -48,31 +59,52 @@ export function ChartPanel({ symbol }: { symbol: string }) {
   const [reloadKey, setReloadKey] = React.useState(0)
   const [cutting, setCutting] = React.useState(false)
 
+  // scrolling to the left edge loads older days: each step asks for one more window of history
+  const [older, setOlder] = React.useState(0)
+  const olderBusy = React.useRef(false)
+  const olderDone = React.useRef(false)
+  React.useEffect(() => {
+    setOlder(0)
+    olderDone.current = false
+  }, [symbol, tf, replayOn])
+  const loadOlder = React.useCallback(() => {
+    if (olderBusy.current || olderDone.current) return
+    olderBusy.current = true
+    setOlder((n) => n + 1)
+  }, [])
+
   React.useEffect(() => {
     let off = false
-    setLoading(true)
-    const q = `tf=${tf}&indicators=${encodeURIComponent(inds.join(","))}`
+    if (!older) setLoading(true)
+    const back = HISTORY_DAYS[tf] ?? 10
+    const q = `tf=${tf}&indicators=${encodeURIComponent(inds.join(","))}${older && !replayOn ? `&days=${back * (older + 1)}` : ""}`
     const url = replayOn ? `/replay/bars/${encodeURIComponent(symbol)}?${q}` : `/bars/${encodeURIComponent(symbol)}?${q}`
     api<{ bars: Bar[]; overlays: Record<string, LinePoint[]> }>(url)
       .then((r) => {
         if (off) return
-        setBars(r.bars)
+        setBars((prev) => {
+          if (older && prev.length && r.bars[0]?.time >= prev[0].time) olderDone.current = true   // nothing older
+          return r.bars
+        })
         setOv(r.overlays)
         live.current = r.bars.at(-1) ?? null
       })
       .catch(() => !off && setBars([]))
-      .finally(() => !off && setLoading(false))
+      .finally(() => {
+        olderBusy.current = false
+        if (!off) setLoading(false)
+      })
     return () => {
       off = true
     }
-  }, [symbol, tf, inds, replayOn, replayDate, reloadKey])
+  }, [symbol, tf, inds, replayOn, replayDate, reloadKey, older])
 
   // our strategy's opening lines (starting line per day) from the engine
   const box = useToolbox()
   const [setups, setSetups] = React.useState<OpeningSetup[]>([])
   const firstDay = bars[0] ? new Date(bars[0].time * 1000).toISOString().slice(0, 10) : null
   const lastDay = bars.length ? new Date(bars[bars.length - 1].time * 1000).toISOString().slice(0, 10) : null
-  const openingKnown = (t?.minute ?? 0) >= 557 // both opening candles have closed (09:17)
+  const openingKnown = (t?.minute ?? 0) >= 555 + 2 * barMin // both opening candles have closed (09:17, or 09:25 on a 5-minute day)
   React.useEffect(() => {
     if (!box.opening.enabled || !firstDay) return
     let off = false
@@ -220,6 +252,7 @@ export function ChartPanel({ symbol }: { symbol: string }) {
         <div className="flex items-baseline gap-2">
           <span className="font-semibold">NIFTY 50</span>
           <Badge variant="secondary">{ins?.contract === "UNITS" ? "Units · ₹1/pt" : ins?.contract === "OPT" ? `Options · ${ins.lot_size} qty × ₹${ins.premium}` : `FUT · lot ${ins?.lot_size ?? 65}`}</Badge>
+          {barMin > 1 && <Badge variant="outline" title="No 1-minute data for this day: it plays TradingView's 5-minute bars, and the strategy runs on 5-minute candles (starting line from 09:15 and 09:20)">5-min data</Badge>}
           {q && (
             <span className={cn("num text-sm", pnlClass(q.change))}>
               {price(q.ltp)} <span className="text-xs">{pct(q.change_pct)}</span>
@@ -228,7 +261,7 @@ export function ChartPanel({ symbol }: { symbol: string }) {
         </div>
         <ToggleGroup type="single" size="sm" variant="outline" value={tf} onValueChange={(v) => v && setTf(v)} className="ml-auto">
           {TFS.map((x) => (
-            <ToggleGroupItem key={x} value={x} className="px-3">{x}</ToggleGroupItem>
+            <ToggleGroupItem key={x} value={x} className="px-3" disabled={tooSmall(x)}>{x}</ToggleGroupItem>
           ))}
         </ToggleGroup>
         <DropdownMenu>
@@ -280,6 +313,7 @@ export function ChartPanel({ symbol }: { symbol: string }) {
           layers={layers}
           candleCard={box.chart.candleCard}
           focus={focus}
+          onNeedOlder={replayOn ? undefined : loadOlder}
           onLayerClick={(k) => k.startsWith("trade:") && selectTrade(k.slice(6) === picked ? null : k.slice(6))}
         />
         {pickedTrade && (

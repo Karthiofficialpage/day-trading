@@ -1,0 +1,80 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8" />
+<title>NSE Lab studies</title>
+<style>
+  :root {
+    --bg: oklch(1 0 0); --fg: oklch(0.147 0.004 49.25); --muted: oklch(0.553 0.013 58.071);
+    --border: oklch(0.923 0.003 48.717); --card: oklch(0.985 0.001 106.423); --accent: oklch(0.6 0.15 155);
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: oklch(0.147 0.004 49.25); --fg: oklch(0.985 0.001 106.423); --muted: oklch(0.709 0.01 56.259);
+      --border: oklch(1 0 0 / 10%); --card: oklch(0.216 0.006 56.043); --accent: oklch(0.72 0.16 155); }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; width: 340px; font: 13px/1.4 Inter, system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--fg); }
+  header { display: flex; align-items: center; justify-content: space-between; padding: 14px 16px 10px; }
+  h1 { margin: 0; font-size: 15px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 12px; padding: 0 16px 10px; }
+  main { padding: 0 12px 12px; display: grid; gap: 10px; }
+  section { border: 1px solid var(--border); background: var(--card); border-radius: 12px; padding: 10px 12px; display: grid; gap: 8px; }
+  section h2 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .row.sub-row { padding-left: 14px; }
+  .row.sub-row label { color: var(--muted); }
+  .switch { position: relative; width: 32px; height: 18px; flex: none; }
+  .switch input { appearance: none; margin: 0; width: 100%; height: 100%; border-radius: 99px; background: var(--border); cursor: pointer; transition: background .15s; }
+  .switch input:checked { background: var(--accent); }
+  .switch input::after { content: ""; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%; background: white; transition: transform .15s; }
+  .switch input:checked::after { transform: translateX(14px); }
+  input[type=number], select { width: 92px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; }
+  .hint { color: var(--muted); font-size: 11.5px; }
+  footer { padding: 0 16px 14px; color: var(--muted); font-size: 11.5px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>NSE Lab studies</h1>
+  <span class="switch"><input type="checkbox" data-k="on" aria-label="Show studies" /></span>
+</header>
+<div class="sub">The Strategy Lab's chart studies for one day at a time: the last day on screen. Live, that is today; scroll or jump to an old date and they follow that day.</div>
+<main>
+  <section>
+    <h2>Smart money</h2>
+    <div class="row"><label>Structure: BOS / CHoCH</label><span class="switch"><input type="checkbox" data-k="structure" /></span></div>
+    <div class="row sub-row"><label>BOS</label><span class="switch"><input type="checkbox" data-k="bos" /></span></div>
+    <div class="row sub-row"><label>CHoCH</label><span class="switch"><input type="checkbox" data-k="choch" /></span></div>
+    <div class="row sub-row"><label>Swing labels (HH, HL, LH, LL)</label><span class="switch"><input type="checkbox" data-k="swings" /></span></div>
+    <div class="row"><label>Order blocks</label><span class="switch"><input type="checkbox" data-k="orderBlocks" /></span></div>
+    <div class="row sub-row"><label>Hide broken blocks</label><span class="switch"><input type="checkbox" data-k="obHideBroken" /></span></div>
+    <div class="row"><label>Fair value gaps</label><span class="switch"><input type="checkbox" data-k="fvg" /></span></div>
+    <div class="row sub-row"><label>Hide filled gaps</label><span class="switch"><input type="checkbox" data-k="fvgHideFilled" /></span></div>
+  </section>
+  <section>
+    <h2>Value area</h2>
+    <div class="row"><label>POC / VAH / VAL</label><span class="switch"><input type="checkbox" data-k="va" /></span></div>
+    <div class="row sub-row"><label>Profile</label>
+      <select data-k="vaMode"><option value="prev_day">Yesterday's</option><option value="developing">Today's</option></select></div>
+    <div class="row sub-row"><label>Lines and shading</label><span class="switch"><input type="checkbox" data-k="vaLines" /></span></div>
+    <div class="row sub-row"><label>Profile rows</label><span class="switch"><input type="checkbox" data-k="vaBars" /></span></div>
+    <div class="row sub-row"><label>Row size (pts)</label><input type="number" min="0.05" step="any" data-k="vaBucket" /></div>
+    <div class="row sub-row"><label>Value area %</label><input type="number" min="50" max="95" data-k="vaPct" /></div>
+    <div class="row"><label>TPO profile (30-min letters)</label><span class="switch"><input type="checkbox" data-k="tpo" /></span></div>
+  </section>
+  <section>
+    <h2>Opening lines</h2>
+    <div class="row"><label>Starting line and levels</label><span class="switch"><input type="checkbox" data-k="opening" /></span></div>
+    <div class="row sub-row"><label>Points apart</label><input type="number" min="5" max="500" data-k="step" /></div>
+    <div class="row sub-row"><label>Noise band ±</label><input type="number" min="0" max="200" data-k="bandPts" /></div>
+    <div class="row sub-row"><label>Band shading</label><span class="switch"><input type="checkbox" data-k="band" /></span></div>
+    <div class="row sub-row"><label>Real moves past a band</label><span class="switch"><input type="checkbox" data-k="moves" /></span></div>
+    <div class="row sub-row"><label>Level labels</label><span class="switch"><input type="checkbox" data-k="levelLabels" /></span></div>
+    <div class="hint">Built from the 09:15 and 09:16 one-minute candles: open each day once on the 1-minute chart, and the lines then show on every timeframe.</div>
+  </section>
+</main>
+<footer>Value area here counts each candle of the chart's timeframe. The Strategy Lab counts 1-minute candles, so use the 1-minute chart for the same levels.</footer>
+<script src="popup.js"></script>
+</body>
+</html>
