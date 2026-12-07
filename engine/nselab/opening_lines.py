@@ -97,6 +97,7 @@ def zone(close: float, start: float, step: float = 50, band: float = 15) -> int 
 #   1. Setup gate     no starting line (doji opening, or opening candles not closed yet)  -> no trades.
 #   2. Time gate      entries only between `entry_from` and `entry_until`; MIS square-off at `squareoff`.
 #   3. Session gate   (backtests) entries only inside the chosen session windows; optional flat at session end.
+#   3b. OB filter     (ob_filter, off by default) a live order block on the trade's side, reached just before the signal.
 #   4. Position gate  with `parallel` (default) a new signal opens another trade alongside the open ones,
 #                     each with its own target and stop, up to `max_open` at once (options: same direction
 #                     only). Without it, one position at a time: a new signal follows `on_opposite`
@@ -109,6 +110,7 @@ def zone(close: float, start: float, step: float = 50, band: float = 15) -> int 
 #   stop    SL-M (or SL with a buffer) at the trigger candle's low (long) / high (short), never more than
 #           `stop_max` (25) points from the fill. Other modes: the opposite level, the level's band, points.
 # The two are linked one-cancels-other. If a single candle touches both, the stop is assumed first.
+#   trailing (trail, off by default) after each candle the stop follows the best price since the entry.
 #   next close (user's rule, 2026-12-05) the first candle after the entry, on the trade's own candle size
 #                   (5m for a 5-minute trade), must not close worse than the signal candle's close: a long
 #                   exits if it closes lower, a short if it closes higher. MARKET exit at the next open.
@@ -124,6 +126,7 @@ from .instruments import round_tick  # noqa: E402
 from .extra_rules import LevelBreak, Scalp  # noqa: E402
 from .sr_zones import ZoneTracker  # noqa: E402
 from .value_area import ValueArea, profile  # noqa: E402
+from .order_blocks import OrderBlocks  # noqa: E402
 
 TAG_ENTRY, TAG_TARGET, TAG_STOP, TAG_CHECK = "OL entry", "OL target", "OL stop", "OL check"
 TAG_NEXT = "OL next close"   # the candle after the entry closed on the wrong side of the signal close
@@ -197,6 +200,11 @@ class Rules:
     va_hold: int = 2               # closes outside value that make acceptance
     va_target: str = "poc"         # poc: POC (V4: other side of value) | level: next level line
     va_stop_buffer: float = 2.0    # stop this far past the wick
+    # order block filter (user, 2026-12-07), see order_blocks.py: any entry rule
+    ob_filter: bool = False        # a buy needs a live bullish order block that price traded into just before the signal
+    ob_timeframe: int = 5          # candle minutes the order blocks are found on
+    ob_window: int = 15            # minutes before the signal close in which price must reach the block
+    ob_max_age: int = 75           # ignore blocks older than this many of those candles (75 x 5m = one session)
     # exits
     target: str = "next_level"     # next_level | none
     target_fill: str = "touch"     # touch: LIMIT, filled when a wick reaches it | close: a candle must close at/past it
@@ -220,6 +228,11 @@ class Rules:
     hard_stop: str = "opposite_level"  # safety stop while waiting: opposite_level | none
     next_close_exit: bool = True   # exit at market if the first candle after the entry closes worse than the signal
                                    # candle's close (long: lower, short: higher), read on the trade's own candle size
+    trail: str = "off"             # trailing stop (user, 2026-12-07): after each candle the stop follows the best price
+                                   #   since the entry (long: highest - distance, short: lowest + distance), never back.
+                                   #   off | risk: the trade's own starting stop distance | points: `trail_pts`
+                                   #   2015-2026 study: lowered the success rate in every setting tried; off by default
+    trail_pts: float = 20.0        # trailing distance for trail = points
     stop_order: str = "SL-M"       # SL-M | SL
     sl_buffer: float = 5.0         # SL limit price this far past the trigger
     # execution
@@ -348,8 +361,10 @@ class Trader:
         if bm > 1:                              # candles can't be smaller than the bars we have
             up = lambda n: max(bm, -(-int(n) // bm) * bm)
             rules = replace(rules, timeframe=up(rules.timeframe), va_timeframe=up(rules.va_timeframe),
+                            ob_timeframe=up(rules.ob_timeframe),
                             entry_scalp=False)  # the scalp reads 1-minute candles
         self.bm = bm
+        self.obs = OrderBlocks() if rules.ob_filter else None   # kept across days, like the chart
         self.b, self.symbol, self.r = broker, symbol, rules
         self.lot = lot_size or broker.ins(symbol).lot_size
         self.sessions = sessions
@@ -447,6 +462,7 @@ class Trader:
             self.minute_bars.append((ts, row.open, row.high, row.low, row.close))
             self._maybe_setup()
             close_min = ts.hour * 60 + ts.minute + self.bm
+            self._feed_ob(close_min)
             if self.scalp is not None:
                 self.scalp.on_minute(close_min - 1, row.open, row.high, row.low, row.close, OPEN_MIN)
             if (close_min - OPEN_MIN) % self.r.timeframe == 0:
@@ -455,6 +471,46 @@ class Trader:
                 self._track_zone(row.close, close_min)
             if self.r.entry_va and (close_min - OPEN_MIN) % self.r.va_timeframe == 0:
                 self._va_signal(close_min)            # keep the value-area state (no orders while warming)
+
+    def _feed_ob(self, close_min: int) -> None:
+        if self.obs is not None and (close_min - OPEN_MIN) % self.r.ob_timeframe == 0:
+            self.obs.feed(*self._chunk(self.r.ob_timeframe))
+
+    def _ob_gate(self, sig: dict) -> str | None:
+        """OB filter: the reason to skip, or None (and the block goes into the signal's why)."""
+        r = self.r
+        t0 = pd.Timestamp(sig["closed_at"]) - pd.Timedelta(minutes=r.ob_window)
+        w = [x for x in self.minute_bars if x[0] >= t0]
+        buy = sig["side"] == "BUY"
+        b = self.obs.touched(buy, min(x[3] for x in w), max(x[2] for x in w), r.ob_max_age) if w else None
+        if b is None:
+            return f"OB: no live {'bullish' if buy else 'bearish'} order block reached in the last {r.ob_window} min"
+        sig["why"] = f"{sig.get('why', '')}, {'bullish' if buy else 'bearish'} order block {b.bottom:,.2f}–{b.top:,.2f}".lstrip(", ")
+        return None
+
+    def _trail(self, h: float, l: float) -> None:
+        """Trailing stop: move each open trade's stop behind the best price since its entry (never back)."""
+        r = self.r
+        if r.trail == "off":
+            return
+        for a in self._open_legs():
+            if a["bracket"] or a["stop"] is None or not a["checked"]:
+                continue
+            d = 1 if a["long"] else -1
+            if "trail_dist" not in a:
+                a["trail_dist"] = abs(a["entry"] - a["stop"]) if r.trail == "risk" else r.trail_pts
+                a["best"] = a["entry"]
+            a["best"] = max(a["best"], h) if a["long"] else min(a["best"], l)
+            ns = round_tick(a["best"] - d * a["trail_dist"])
+            if (ns - a["stop"]) * d <= 0:
+                continue
+            a["stop"] = ns
+            ot = self.b.open_trades.get(self._key(a["leg"]))
+            if ot:
+                ot.meta["stop"] = ns
+            if r.stop_on == "touch":
+                self._cancel_exits("trailing stop moved", a["leg"])
+                self._rest_exits(a["leg"], ns, a["target"] if r.target_fill == "touch" else None, a["qty"], a["long"])
 
     def _maybe_setup(self) -> None:
         if self.setup is None and len(self.minute_bars) >= 2:
@@ -475,6 +531,7 @@ class Trader:
         self.minute_bars.append((ts, o, h, l, c))
         self._maybe_setup()
         close_min = ts.hour * 60 + ts.minute + self.bm
+        self._feed_ob(close_min)
         b = self.b
         b.now = ts + pd.Timedelta(minutes=self.bm)
         # time exits
@@ -487,6 +544,7 @@ class Trader:
             if si is not None and close_min >= self.sessions[si].end:
                 self._flatten(b.now, c, "session end")
         self._next_close(ts, close_min, c)
+        self._trail(h, l)
         self._closed_trades(close_min)
         # scalp: 1-minute opening-range breakout
         if self.scalp is not None:
@@ -775,6 +833,10 @@ class Trader:
             from .sessions import session_index
             if session_index(self.sessions, close_min) is None:
                 return self._log(sig, "skipped", reason="outside session")
+        if self.obs is not None:                                          # OB filter (user, 2026-12-07)
+            skip = self._ob_gate(sig)
+            if skip:
+                return self._log(sig, "skipped", reason=skip)
         want = 1 if sig["side"] == "BUY" else -1
         if r.exit_wait and self.exit_min == close_min:                    # FT E3: not on the exit candle
             return self._log(sig, "skipped", reason="a trade closed on this candle")

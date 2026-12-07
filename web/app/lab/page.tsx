@@ -3,11 +3,12 @@
 import * as React from "react"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
-import { Info, Play } from "lucide-react"
+import { Info, Play, RotateCcw } from "lucide-react"
 import { toast } from "sonner"
 
 import { DateRange } from "@/components/date-picker"
 import { TableFrame } from "@/components/perf/kpi"
+import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/components/ui/accordion"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardFooter, CardHeader, CardTitle } from "@/components/ui/card"
@@ -19,7 +20,7 @@ import { Switch } from "@/components/ui/switch"
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table"
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { api, ApiError, waitJob, type Job, type RunListItem, type StrategyInfo } from "@/lib/api"
+import { api, ApiError, waitJob, type Job, type Param, type RunListItem, type StrategyInfo } from "@/lib/api"
 import { isoDate, pct, pnlClass, signedInr } from "@/lib/format"
 import { DEFAULT_SESSIONS } from "@/lib/sessions"
 import { cn } from "@/lib/utils"
@@ -36,6 +37,7 @@ type LabForm = {
   symbols: string[]; strategy: string; params: Record<string, number | string | boolean>; timeframe: string
   start: string; end: string; sessions: string; capital: number; sizing: string; sizing_value: number
   product: string; slippage_pct: number; flat_at_session_end: boolean; name: string; contract: "FUT" | "UNITS" | "OPT"
+  bars: "1m" | "5m"
 }
 
 function Field({ label, children, hint }: { label: React.ReactNode; children: React.ReactNode; hint?: React.ReactNode }) {
@@ -45,6 +47,59 @@ function Field({ label, children, hint }: { label: React.ReactNode; children: Re
       {children}
       {hint && <p className="text-muted-foreground text-sm">{hint}</p>}
     </div>
+  )
+}
+
+function ParamInput({ p, value, onChange }: { p: Param; value: unknown; onChange: (v: number | string | boolean) => void }) {
+  if (p.options)
+    return (
+      <Select value={String(value)} onValueChange={onChange}>
+        <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+        <SelectContent>{p.options.map((o) => <SelectItem key={o} value={o}>{p.labels?.[o] ?? o}</SelectItem>)}</SelectContent>
+      </Select>
+    )
+  if (typeof p.default === "boolean") return <Switch checked={!!value} onCheckedChange={onChange} />
+  if (typeof p.default === "string") return <Input value={String(value)} onChange={(e) => onChange(e.target.value)} />
+  return <Input className="num" type="number" min={p.min} max={p.max} step={p.step} value={String(value)} onChange={(e) => onChange(+e.target.value)} />
+}
+
+/** Strategy params in their groups (from the engine), each group folding open; ungrouped params in one list. */
+function RuleGroups({ params, value, changed, onChange }: {
+  params: Param[]; value: (name: string) => unknown; changed: (name: string) => boolean
+  onChange: (name: string, v: number | string | boolean) => void
+}) {
+  const groups: [string, Param[]][] = []
+  for (const p of params) {
+    const g = p.group ?? "Rules"
+    const hit = groups.find((x) => x[0] === g)
+    if (hit) hit[1].push(p)
+    else groups.push([g, [p]])
+  }
+  const field = (p: Param) => (
+    <Field key={p.name} label={p.label} hint={p.hint}>
+      <ParamInput p={p} value={value(p.name)} onChange={(v) => onChange(p.name, v)} />
+    </Field>
+  )
+  if (groups.length === 1) return <div className="grid gap-6 sm:grid-cols-2">{groups[0][1].map(field)}</div>
+  return (
+    <Accordion type="multiple" defaultValue={groups.slice(0, 2).map((g) => g[0])}>
+      {groups.map(([g, ps]) => {
+        const n = ps.filter((p) => changed(p.name)).length
+        return (
+          <AccordionItem key={g} value={g}>
+            <AccordionTrigger className="px-4">
+              <span className="flex items-center gap-2">{g}
+                <Badge variant="secondary" className="num">{ps.length}</Badge>
+                {n > 0 && <Badge className="num">{n} changed</Badge>}
+              </span>
+            </AccordionTrigger>
+            <AccordionContent className="px-4">
+              <div className="grid gap-6 pt-2 sm:grid-cols-2">{ps.map(field)}</div>
+            </AccordionContent>
+          </AccordionItem>
+        )
+      })}
+    </Accordion>
   )
 }
 
@@ -58,7 +113,7 @@ function Lab() {
   const [f, setF] = React.useState<LabForm>({
     symbols: ["NIFTY"], strategy: "orb", params: {}, timeframe: "5m",
     start: "2026-01-01", end: isoDate(new Date()), sessions: DEFAULT_SESSIONS, capital: 500000,
-    sizing: "fixed_qty", sizing_value: 1, product: "MIS", slippage_pct: 0.01, flat_at_session_end: true, name: "", contract: "OPT",
+    sizing: "fixed_qty", sizing_value: 1, product: "MIS", slippage_pct: 0.01, flat_at_session_end: true, name: "", contract: "OPT", bars: "1m",
   })
   const set = <K extends keyof LabForm>(k: K, v: LabForm[K]) => setF((x) => ({ ...x, [k]: v }))
 
@@ -121,6 +176,15 @@ function Lab() {
               <Select value={f.strategy} onValueChange={(v) => setF((x) => ({ ...x, strategy: v, params: {}, timeframe: strategies.find((s) => s.key === v)?.default_timeframe ?? x.timeframe }))}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>{strategies.map((s) => <SelectItem key={s.key} value={s.key}>{s.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </Field>
+            <Field label="Data" hint={f.bars === "5m" ? "TradingView 5-minute bars (18 May – 4 Dec 2026). Rules read 5-minute or larger candles." : "Our 1-minute store (2015 → today, gap mid-May to late Oct 2026)."}>
+              <Select value={f.bars} onValueChange={(v) => set("bars", v as LabForm["bars"])}>
+                <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1m">1-minute bars</SelectItem>
+                  <SelectItem value="5m">5-minute bars (TradingView)</SelectItem>
+                </SelectContent>
               </Select>
             </Field>
             <Field label="Timeframe">
@@ -220,25 +284,13 @@ function Lab() {
             <CardHeader>
               <CardTitle>Entry &amp; exit rules</CardTitle>
               <CardDescription>Stops, targets and trailing are executed by the simulated broker</CardDescription>
+              {Object.keys(f.params).length > 0 && (
+                <CardAction><Button size="sm" variant="outline" onClick={() => set("params", {})}><RotateCcw /> Defaults</Button></CardAction>
+              )}
             </CardHeader>
-            <CardContent className="grid gap-6 sm:grid-cols-2">
-              {strat.params.map((p) => (
-                <Field key={p.name} label={p.label}>
-                  {p.options ? (
-                    <Select value={String(param(p.name))} onValueChange={(v) => set("params", { ...f.params, [p.name]: v })}>
-                      <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
-                      <SelectContent>{p.options.map((o) => <SelectItem key={o} value={o}>{o}</SelectItem>)}</SelectContent>
-                    </Select>
-                  ) : typeof p.default === "boolean" ? (
-                    <Switch checked={!!param(p.name)} onCheckedChange={(v) => set("params", { ...f.params, [p.name]: v })} />
-                  ) : typeof p.default === "string" ? (
-                    <Input value={String(param(p.name))} onChange={(e) => set("params", { ...f.params, [p.name]: e.target.value })} />
-                  ) : (
-                    <Input className="num" type="number" min={p.min} max={p.max} step={p.step} value={String(param(p.name))}
-                      onChange={(e) => set("params", { ...f.params, [p.name]: +e.target.value })} />
-                  )}
-                </Field>
-              ))}
+            <CardContent>
+              <RuleGroups params={strat.params} value={param} changed={(n) => f.params[n] !== undefined && f.params[n] !== strat.params.find((p) => p.name === n)?.default}
+                onChange={(n, v) => set("params", { ...f.params, [n]: v })} />
             </CardContent>
             <CardFooter className="flex-col items-stretch gap-4 border-t">
               <Field label="Run name (optional)">

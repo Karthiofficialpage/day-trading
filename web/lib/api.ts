@@ -57,7 +57,8 @@ export type Marker = {
   kind: "entry" | "exit"; text: string; price: number; win?: boolean
 }
 
-export type Param = { name: string; default: number | string | boolean; label: string; min?: number; max?: number; step?: number; options?: string[] }
+export type Param = { name: string; default: number | string | boolean; label: string; min?: number; max?: number; step?: number; options?: string[]
+  group?: string | null; labels?: Record<string, string> | null; hint?: string | null }
 export type StrategyInfo = { key: string; name: string; description: string; default_timeframe: string; params: Param[] }
 
 export type Summary = {

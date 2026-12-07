@@ -25,6 +25,9 @@ class Param:
     max: float | None = None
     step: float | None = None
     options: list[str] | None = None
+    group: str | None = None                  # Lab: section the field is shown under
+    labels: dict[str, str] | None = None      # Lab: plain-English name for each option
+    hint: str | None = None                   # Lab: one line under the field
 
 
 COMMON_PARAMS = [
