@@ -43,6 +43,7 @@ class OrderBlocks:
         self.used_lo: int | None = None
         self.trend = 0
         self.blocks: list[Block] = []
+        self.breaks: list[tuple[int, bool, str]] = []   # (abs index of the breaking candle, up?, BOS | CHoCH)
 
     @property
     def i(self) -> int:
@@ -72,6 +73,7 @@ class OrderBlocks:
             brk, self.used_lo, kind = False, self.lo[1], "CHoCH" if self.trend > 0 else "BOS"
             self.trend = -1
         if brk is not None:
+            self.breaks.append((self.base + i, brk, kind))
             for m in range(i - 1, max(i - LOOKBACK, 0), -1):
                 if (self.c[m] < self.o[m]) if brk else (self.c[m] > self.o[m]):
                     self.blocks.append(Block(brk, self.h[m], self.l[m], self.base + i, kind))
@@ -82,6 +84,7 @@ class OrderBlocks:
             del self.o[:cut], self.h[:cut], self.l[:cut], self.c[:cut]
             self.base += cut
             self.blocks = [b for b in self.blocks if not b.broken and b.k >= self.base]
+            self.breaks = [x for x in self.breaks if x[0] >= self.base]
 
     def touched(self, bull: bool, lo: float, hi: float, max_age: int) -> Block | None:
         """The newest live block on that side whose zone the price range lo..hi reached."""

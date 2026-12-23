@@ -48,6 +48,7 @@ class OpeningLines(Strategy):
               labels={"both": "Buys and sells", "long": "Buys only", "short": "Sells only"}),
         setup("entry_from", "09:17", "First entry from (HH:MM)"),
         setup("entry_until", "15:00", "No new entries after (HH:MM)"),
+        setup("windows", "", "Entry windows (e.g. 09:30-11:30,12:30-14:30; empty = off)"),
         setup("squareoff", "15:20", "MIS square-off (HH:MM)"),
         # E1
         e1("entry_e1", True, "E1: 15-point close past a level"),
@@ -55,6 +56,8 @@ class OpeningLines(Strategy):
            labels={"open": "Candle body (opened on the other side) · v1", "open_or_move": "Body, or a real move · v2",
                    "move": "A real move only", "prev_close": "Previous close on the other side",
                    "line": "Close crosses the band line (FT)", "wick": "Wick crosses"}),
+        e1("body_min", 0.0, "Signal candle body at least this share of its range (0.55 = 55%, 0 = off)", 0, 1, 0.05),
+        e1("swing_cross", 0, "Swing crossed the level within (minutes before the signal, 0 = off)", 0, 120, 5),
         e1("entry_min", 0.0, "E8: close at least this far past the level (0 = band)", 0, 100, 1),
         e1("entry_max", 20.0, "E2: close at most this far past the level (0 = no cap)", 0, 100, 1),
         e1("near_target", True, "G6: skip when the close is already inside the target level's band"),
@@ -72,6 +75,14 @@ class OpeningLines(Strategy):
         # order blocks
         ob("ob_filter", False, "Only enter at an order block",
            hint="Buys need a live bullish order block that price reached just before the signal; sells a bearish one. Applies to every entry rule."),
+        ob("bos_filter", False, "Only enter after a break of structure the trade's way",
+           hint="A sell needs a close below the last swing low (a buy: above the last swing high) shortly before the signal, as the chart's BOS / CHoCH marks."),
+        ob("bos_timeframe", 1, "Break of structure candle minutes", 1, 60, 1),
+        ob("bos_window", 15, "Break at most this long before the signal (minutes)", 1, 120, 1),
+        ob("bos_kind", "any", "Which breaks count", options=["any", "bos"],
+           labels={"any": "BOS or CHoCH", "bos": "BOS only (with the trend)"}),
+        ob("confluence", "all", "With E5 FVG on too", options=["all", "any"],
+           labels={"all": "Needs the FVG and the order block", "any": "An FVG or an order block is enough"}),
         ob("ob_timeframe", 5, "Order block candle minutes", 1, 60, 1),
         ob("ob_window", 15, "Price must reach the block within (minutes)", 1, 120, 1),
         ob("ob_max_age", 75, "Ignore blocks older than (candles)", 1, 1000, 1),
@@ -138,8 +149,9 @@ class OpeningLines(Strategy):
              labels={"SL-M": "SL-M (market)", "SL": "SL (limit)"}),
         stop("sl_buffer", 5.0, "SL limit price this far past the trigger", 0, 50, 0.5),
         # trailing
-        trail("trail", "off", "Trailing stop", options=["off", "risk", "points"],
-              labels={"off": "Off", "risk": "Same distance as the starting stop", "points": "Fixed points"},
+        trail("trail", "off", "Trailing stop", options=["off", "risk", "points", "ladder"],
+              labels={"off": "Off", "risk": "Same distance as the starting stop", "points": "Fixed points",
+                      "ladder": "Ladder: at the take profit, stop moves up to it, aim one level on"},
               hint="After each candle the stop follows the best price since the entry (buys: up, sells: down), never back. Set Target to 'No target' to let winners run."),
         trail("trail_pts", 20.0, "Trailing distance (points)", 1, 200, 1),
         # trades & orders

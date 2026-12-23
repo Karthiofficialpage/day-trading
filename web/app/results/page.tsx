@@ -7,6 +7,7 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { FlaskConical, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 
+import { E1Report, e1Report } from "@/components/e1/e1-report"
 import { PerfViews } from "@/components/perf/perf-views"
 import { RunPicker } from "@/components/run-picker"
 import { GroupTable, RunHeader, RunKpis } from "@/components/run-summary"
@@ -68,6 +69,7 @@ function Results() {
           <RunHeader run={run} />
           <RunKpis run={run} />
           <PredictionCard summary={run.summary} />
+          {e1Report(run) && <E1Report run={run} />}
           <Tabs defaultValue="calendar">
             <TabsList>
               <TabsTrigger value="calendar">Day · Week · Month · Year</TabsTrigger>

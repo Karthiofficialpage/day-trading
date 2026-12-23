@@ -214,8 +214,31 @@ export function StrategyGuide() {
       body: t.stopMax ? `No stop is ever more than ${t.stopMax} points from the fill (their X12).` : "Off (0). Set it in Rule settings to cap every stop at that many points from the fill (their X12)." },
   ]
 
+  const ADDED_BK = "7 Dec 2026"
+  const breakout: RuleDef[] = [
+    { id: "BK1", title: "Strong body", added: ADDED_BK, version: "v1",
+      toggle: { on: t.bodyMin > 0, onChange: (v) => setToolbox("trade", { bodyMin: v ? 0.55 : 0 }), disabled: off },
+      body: t.bodyMin ? `E1's signal candle needs a body at least ${Math.round(t.bodyMin * 100)}% of its high–low range: green to buy, red to sell.` : "Off. On: E1's signal candle needs a body of at least 55% of its range." },
+    { id: "BK2", title: "The swing crossed the level", added: ADDED_BK, version: "v1",
+      toggle: { on: t.swingCross > 0, onChange: (v) => setToolbox("trade", { swingCross: v ? 30 : 0 }), disabled: off },
+      body: `In the ${t.swingCross || 30} minutes before the signal candle (and during it) price was on the other side of the level: below it for a buy, above it for a sell. With “Previous close before the ±${band} line” this is your escape of the band.` },
+    { id: "BK3", title: "Fair value gap and order block", added: ADDED_BK, version: "v1",
+      toggle: { on: t.obFilter, onChange: tr("obFilter"), disabled: off },
+      body: `A live order block the trade's way (5-minute blocks, as the chart draws them) that price reached in the 15 minutes before the signal. With E5 on too, ${t.confluence === "any" ? "either one is enough" : "both are needed"}.` },
+    { id: "BK6", title: "Break of structure first", added: ADDED_BK, version: "v1",
+      toggle: { on: t.bosFilter, onChange: tr("bosFilter"), disabled: off },
+      body: `From your 2 Dec trades: a ${t.bosKind === "bos" ? "BOS with the trend" : "BOS or CHoCH"} the trade's way (a close below the last swing low for a sell) on ${t.bosTimeframe}-minute candles, in the ${t.bosWindow} minutes before the signal candle closes.` },
+    { id: "BK4", title: "Entry windows", added: ADDED_BK, version: "v1",
+      toggle: { on: !!t.windows, onChange: (v) => setToolbox("trade", { windows: v ? "13:00-15:00" : "" }), disabled: off },
+      body: t.windows ? `Entries only when the signal candle closes in ${t.windows.replaceAll(",", " or ")}. Open trades run on to their exit or 15:20.` : "Off: entries any time in entry hours. The study found 13:00–15:00 steadiest and 9:30–10:30 the worst." },
+    { id: "BK5", title: "Ladder exit", added: ADDED_BK, version: "v1",
+      toggle: { on: t.trail === "ladder", onChange: (v) => setToolbox("trade", { trail: v ? "ladder" : "off" }), disabled: off },
+      body: `No take-profit order rests. When price reaches the take profit (${t.targetGap} pts before the next level), the stop moves up to it and the next level becomes the aim, again and again. Out on the stop or at 15:20. The chart marks each step “SL → price”.` },
+  ]
+
   const tabs = [
     { id: "setup", label: "Setup & entry" },
+    { id: "breakout", label: "50/15 breakout" },
     { id: "ft", label: "Finance Trends rules" },
     { id: "value", label: "Value area" },
     { id: "exit", label: "Exit" },
@@ -245,6 +268,9 @@ export function StrategyGuide() {
           <Section title="Setup" description="How each day's starting line is found." rules={setup} />
           <Section title="Level and range" description="The grid every later rule is measured from." rules={levels} />
           <Section title="Entry" description="When a candle close becomes a trade." rules={entry} />
+        </TabsContent>
+        <TabsContent value="breakout">
+          <Section title="50/15 breakout" description="Your 7 Dec 2026 rules on top of E1. Turn them all on at once with a “50/15 breakout” preset in the chart toolbar." rules={breakout} cols={2} />
         </TabsContent>
         <TabsContent value="ft" className="grid items-start gap-3 lg:grid-cols-3">
           <Section title="Entry filters" description="From the Finance Trends rule book, on top of E1. All off by default." rules={ftFilters} />

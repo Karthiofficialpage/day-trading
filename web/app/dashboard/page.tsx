@@ -4,6 +4,7 @@ import * as React from "react"
 import Link from "next/link"
 import { ArrowRight } from "lucide-react"
 
+import { E1Report } from "@/components/e1/e1-report"
 import { PerfViews } from "@/components/perf/perf-views"
 import { TableFrame } from "@/components/perf/kpi"
 import { RunHeader, RunKpis } from "@/components/run-summary"
@@ -21,6 +22,7 @@ export default function Dashboard() {
   const [runs, setRuns] = React.useState<RunListItem[] | null>(null)
   const [run, setRun] = React.useState<RunDetail | null>(null)
   const [recent, setRecent] = React.useState<TradeRow[]>([])
+  const [e1, setE1] = React.useState<RunDetail | null>(null)
   const tick = useReplay()
 
   React.useEffect(() => {
@@ -30,6 +32,8 @@ export default function Dashboard() {
         api<RunDetail>(`/runs/${r[0].id}`).then(setRun)
         api<TradeRow[]>(`/runs/${r[0].id}/trades`).then((t) => setRecent(t.slice(-6).reverse()))
       }
+      const e = r.find((x) => x.strategy_key === "e1_5m")
+      if (e) api<RunDetail>(`/runs/${e.id}`).then(setE1)
     }).catch(() => setRuns([]))
   }, [])
 
@@ -56,7 +60,18 @@ export default function Dashboard() {
         </Card>
       )}
 
-      {runs?.length ? (
+      {e1 && (
+        <section className="flex flex-col gap-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <h2 className="text-lg font-semibold tracking-tight">E1 · 5-minute test</h2>
+            <RunHeader run={e1} />
+            <Button variant="link" asChild className="px-0"><Link href={`/results?run=${e1.id}`}>Full results →</Link></Button>
+          </div>
+          <E1Report run={e1} />
+        </section>
+      )}
+
+      {runs?.length && !(e1 && runs[0].id === e1.id) ? (
         !run ? <Skeleton className="h-96 w-full rounded-xl" /> : (
           <>
             <div className="flex flex-wrap items-center gap-3">

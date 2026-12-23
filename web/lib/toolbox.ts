@@ -106,6 +106,18 @@ export type ToolboxSettings = {
     vaStopBuffer: number
     vaBucket: number
     vaPct: number
+    // 50/15 breakout (user, 7 Dec 2026)
+    bodyMin: number // signal candle body ≥ this share of its range (0 = off)
+    swingCross: number // price was on the other side of the level within this many minutes before the signal (0 = off)
+    obFilter: boolean // needs an order block the trade's way, reached just before the signal
+    bosFilter: boolean // needs a break of structure the trade's way shortly before the signal
+    bosWindow: number // minutes
+    bosKind: "any" | "bos" // BOS or CHoCH, or BOS only (with the trend)
+    bosTimeframe: number // candle minutes the structure is read on
+    confluence: "all" | "any" // with FVG and OB both on: both needed, or either one
+    windows: string // entry windows "09:30-11:30,12:30-14:30" ("" = off)
+    trail: "off" | "ladder" | "risk" | "points" // ladder: at the take profit the stop moves up to it, aim one level on
+    trailPts: number
   }
   /** Everything else drawn on the chart. */
   chart: {
@@ -146,6 +158,7 @@ export const DEFAULTS: ToolboxSettings = {
     lb: false, lbDirection: "color", lbTarget: "level", lbTargetPts: 20, lbAfter: 5, lbStop: 0, lbRangeStop: false, lbBodyCross: true,
     va: false, vaLines: true, vaBars: true, vaReject: true, vaAccept: false, vaFailed: true, vaMode: "prev_day", vaTarget: "poc",
     vaTimeframe: 5, vaHold: 2, vaStopBuffer: 2, vaBucket: 5, vaPct: 70,
+    bodyMin: 0, swingCross: 0, obFilter: false, bosFilter: false, bosWindow: 15, bosKind: "any", bosTimeframe: 1, confluence: "all", windows: "", trail: "off", trailPts: 20,
   },
   chart: {
     candleCard: true, legend: true, sessions: true, running: true, prevDay: true, open: true, trades: true,
@@ -240,6 +253,8 @@ export function engineRules(s: ToolboxSettings) {
     entry_scalp: t.scalp, scalp_range: t.scalpRange, scalp_start: t.scalpStart, scalp_tp: t.scalpTp, scalp_sl: t.scalpSl, scalp_guard: t.scalpGuard,
     entry_lb: t.lb, lb_direction: t.lbDirection, lb_target: t.lbTarget, lb_target_pts: t.lbTargetPts, lb_after: t.lbAfter, lb_stop: t.lbStop,
     lb_range_stop: t.lbRangeStop, lb_body_cross: t.lbBodyCross,
+    body_min: t.bodyMin, swing_cross: t.swingCross, ob_filter: t.obFilter, bos_filter: t.bosFilter, bos_window: t.bosWindow, bos_kind: t.bosKind, bos_timeframe: t.bosTimeframe, confluence: t.confluence, windows: t.windows,
+    trail: t.trail, trail_pts: t.trailPts,
   }
 }
 
@@ -277,6 +292,7 @@ export type StrategyTrade = {
   exit_ts: string | null; exit_chart: number | null; exit_price: number; exit_reason: string; points: number
   gross: number; charges: number; net: number; level: number; target: number | null; stop: number; signal_close: number
   signal_ts?: string; signal_chart?: number | null; hard_stop?: number | null; rule?: string; take?: number | null
+  ladder?: number; ladder_steps?: { time: string; time_chart: number; stop: number; next_take: number }[]
 }
 
 // the trade picked on the chart or in the Signals tab (by entry time)

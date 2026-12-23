@@ -238,6 +238,14 @@ export function renderTrades(ctx: LayerCtx, trades: StrategyTrade[], signals: St
       // the take-profit LIMIT, a couple of points before the target level
       const yk = t.take != null && t.take !== t.target ? toY(t.take) : null
       if (yk != null) out += `<line x1="${x0}" x2="${x0 + width}" y1="${yk}" y2="${yk}" stroke="${up}" stroke-width="1" stroke-dasharray="1 2"/>`
+      // ladder: each time the take profit was reached, the stop moved up to it
+      for (const st of t.ladder_steps ?? []) {
+        const xs = toX(st.time_chart), yl = toY(st.stop)
+        if (xs == null || yl == null) continue
+        out += `<line x1="${xs}" x2="${x1}" y1="${yl}" y2="${yl}" stroke="${up}" stroke-width="1.5"/>`
+        out += `<circle cx="${xs}" cy="${yl}" r="2.5" fill="${up}"/>`
+        out += label(xs + 3, yl + (long ? 11 : -4), `SL → ${st.stop.toFixed(1)}`, up, bg, "start", 9)
+      }
       out += `<rect x="${x0}" y="${Math.min(ye, ys)}" width="${width}" height="${Math.abs(ys - ye)}" fill="${dn}" fill-opacity="0.10"/>`
       // the waiting window of a points stop, and the candle that decides
       if (opts.stop === "points" && opts.waitCandles > 0) {

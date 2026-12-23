@@ -221,6 +221,8 @@ def opening_lines_trades(symbol: str, start: str | None = None, end: str | None 
         x["entry_chart"] = _t(pd.Timestamp(x["entry_ts"]))
         x["signal_chart"] = _t(pd.Timestamp(x["signal_ts"])) - 60 * x.get("bar", 1) if x.get("signal_ts") else None
         x["exit_chart"] = _t(pd.Timestamp(x["exit_ts"])) if x.get("exit_ts") else None
+        for st in x.get("ladder_steps") or []:
+            st["time_chart"] = _t(pd.Timestamp(st["time"]))
     for z in out.get("sr_zones", []):
         z["start_chart"], z["until_chart"] = _t(pd.Timestamp(z["start"])), _t(pd.Timestamp(z["until"]))
         for o in z["occurrences"]:
@@ -529,6 +531,56 @@ def run_day(rid: str, day: str, symbol: str | None = None):
             "trades": json_safe(td) if not td.empty else [],
             "markers": _markers(sym_trades), "pnl_curve": pnl_curve,
             "is_trading_day": is_trading_day(day), "holiday": HOLIDAYS.get(day)}
+
+
+@app.get("/e1-5m/{rid}/day/{day}")
+def e1_5m_day(rid: str, day: str):
+    """E1 · 5-min run, one day: 5-minute candles from the data set the run used, the 1-minute opening candles,
+    the starting line and levels, and each trade as expected (in at the signal close) vs actual (filled)."""
+    from . import e1_5m
+    m = _meta(rid)
+    if m["strategy"]["key"] != "e1_5m":
+        raise HTTPException(400, "not an E1 · 5-min run")
+    rep = m["summary"].get("e1_5m", {})
+    sym = m["config"]["symbols"][0]
+    t = _trades(rid)
+    td = t[t["entry_ts"].str.startswith(day)] if not t.empty else t
+    keys = {v: k for k, v in e1_5m.SOURCES.items()}
+    src = keys.get(td["source"].iloc[0]) if not td.empty else None
+    bars = pd.DataFrame()
+    for s in ([src] if src else list(rep.get("sources", {}))):
+        bars = e1_5m.load_5m(s, day, day, sym)
+        if not bars.empty:
+            src = s
+            break
+    ol = e1_5m.opening_lines(sym, day, day).get(pd.Timestamp(day).date())
+    one = store.load_bars(sym, day, day)
+    opening = one[(one["ts"].dt.hour == 9) & (one["ts"].dt.minute.isin([15, 16]))]
+    rules = rep.get("rules", {})
+    step = float(rules.get("step", 50)); band = float(rules.get("band", 15))
+    levels = []
+    if ol and ol.get("line") is not None and not bars.empty:
+        lo, hi = float(bars["low"].min()) - step, float(bars["high"].max()) + step
+        k0, k1 = int((lo - ol["line"]) // step), int((hi - ol["line"]) // step) + 1
+        levels = [round(ol["line"] + k * step, 2) for k in range(k0, k1 + 1)]
+    return {"date": day, "symbol": sym, "source": src, "source_label": e1_5m.SOURCES.get(src or "", ""),
+            "bars": _bars_json(bars) if not bars.empty else [], "opening": _bars_json(opening),
+            "line": ol, "levels": levels, "band": band, "step": step,
+            "trades": json_safe(td) if not td.empty else []}
+
+
+@app.get("/e1-5m/{rid}/days")
+def e1_5m_days(rid: str):
+    """Per-day totals of an E1 · 5-min run (for the day picker)."""
+    t = _trades(rid)
+    if t.empty:
+        return []
+    t["day"] = t["entry_ts"].str.slice(0, 10)
+    g = t.groupby("day").agg(trades=("net", "size"), net=("net", "sum"), targets=("exit_reason", lambda s: int((s == "target").sum())),
+                             points=("points", "sum"), exp_points=("exp_points", "sum"))
+    g = g.reset_index()
+    g["net"] = g["net"].round(2); g["points"] = g["points"].round(1); g["exp_points"] = g["exp_points"].round(1)
+    return json_records(g)
 
 
 def _markers(t: pd.DataFrame) -> list[dict]:

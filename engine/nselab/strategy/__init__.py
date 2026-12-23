@@ -1,4 +1,5 @@
 from .base import Strategy
+from .e1_5m import E1FiveMin
 from .ema_cross import EmaCross
 from .opening_lines import OpeningLines
 from .orb import OpeningRangeBreakout
@@ -7,7 +8,7 @@ from .supertrend import SupertrendFlip
 from .vwap_pullback import VwapPullback
 
 REGISTRY: dict[str, type[Strategy]] = {
-    c.key: c for c in (OpeningLines, OpeningRangeBreakout, VwapPullback, EmaCross, SupertrendFlip, RsiReversion)
+    c.key: c for c in (OpeningLines, E1FiveMin, OpeningRangeBreakout, VwapPullback, EmaCross, SupertrendFlip, RsiReversion)
 }
 
 

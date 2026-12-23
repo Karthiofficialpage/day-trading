@@ -65,6 +65,7 @@ export function TradeDetails({ trade, n, signal, onClose }: { trade: StrategyTra
         <Row k="Target" v={trade.target != null ? price(trade.target) : "—"} sub={toTarget != null ? `${toTarget.toFixed(1)} pts away` : undefined} cls="text-profit" />
         <Row k="Stop" v={price(trade.stop)} sub={`${toStop.toFixed(1)} pts away`} cls="text-loss" />
         {trade.hard_stop != null && <Row k="Safety stop (while waiting)" v={price(trade.hard_stop)} />}
+        {trade.ladder_steps?.map((st, i) => <Row key={st.time} k={i ? "Ladder again" : "Ladder: stop moved up"} v={price(st.stop)} sub={`${hm(st.time)} · next aim ${price(st.next_take)}`} cls="text-profit" />)}
         {toTarget != null && <Row k="Reward : risk" v={`1 : ${(toStop / Math.max(toTarget, 0.01)).toFixed(2)}`} sub={`${(toTarget / Math.max(toStop, 0.01)).toFixed(2)} R`} />}
         <Separator className="my-1" />
         <Row k={running ? "Now" : "Exit fill"} v={price(trade.exit_price)} sub={running ? "last close" : `${hm(trade.exit_ts)}${mins != null ? ` · ${mins} min` : ""}`} />

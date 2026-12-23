@@ -122,7 +122,8 @@ function Lab() {
     api<StrategyInfo[]>("/strategies").then((list) => {
       setStrategies(list)
       const w = list.find((x) => x.key === wanted)
-      if (w) setF((x) => ({ ...x, strategy: w.key, params: {}, timeframe: w.default_timeframe, sessions: w.key === "opening_lines" ? "" : x.sessions }))
+      if (w) setF((x) => ({ ...x, strategy: w.key, params: {}, timeframe: w.default_timeframe, sessions: w.key === "opening_lines" ? "" : w.key === "e1_5m" ? "all" : x.sessions,
+        ...(w.key === "e1_5m" ? { start: "2015-01-01", sizing: "fixed_qty", sizing_value: 1, name: x.name || "E1 · 5-min candles" } : {}) }))
     })
     api<RunListItem[]>("/runs").then(setRuns).catch(() => {})
     api<string[]>("/data/days?symbol=NIFTY").then((d) => {
@@ -173,11 +174,13 @@ function Lab() {
           </CardHeader>
           <CardContent className="grid gap-6 sm:grid-cols-2">
             <Field label="Strategy">
-              <Select value={f.strategy} onValueChange={(v) => setF((x) => ({ ...x, strategy: v, params: {}, timeframe: strategies.find((s) => s.key === v)?.default_timeframe ?? x.timeframe }))}>
+              <Select value={f.strategy} onValueChange={(v) => setF((x) => ({ ...x, strategy: v, params: {}, timeframe: strategies.find((s) => s.key === v)?.default_timeframe ?? x.timeframe,
+                ...(v === "e1_5m" ? { start: "2015-01-01", end: days[days.length - 1] ?? x.end, sessions: "all", contract: "OPT" as const, sizing: "fixed_qty", sizing_value: 1, name: x.name || "E1 · 5-min candles" } : {}) }))}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
                 <SelectContent>{strategies.map((s) => <SelectItem key={s.key} value={s.key}>{s.name}</SelectItem>)}</SelectContent>
               </Select>
             </Field>
+            {f.strategy !== "e1_5m" && <>
             <Field label="Data" hint={f.bars === "5m" ? "TradingView 5-minute bars (18 May – 4 Dec 2026). Rules read 5-minute or larger candles." : "Our 1-minute store (2015 → today, gap mid-May to late Oct 2026)."}>
               <Select value={f.bars} onValueChange={(v) => set("bars", v as LabForm["bars"])}>
                 <SelectTrigger className="w-full"><SelectValue /></SelectTrigger>
@@ -193,6 +196,7 @@ function Lab() {
                 <SelectContent>{["1m", "3m", "5m", "10m", "15m", "30m", "1h"].map((t) => <SelectItem key={t} value={t}>{t}</SelectItem>)}</SelectContent>
               </Select>
             </Field>
+            </>}
           </CardContent>
         </Card>
 

@@ -120,6 +120,8 @@ class Backtest:
 
     # ----- main loop -----
     def run(self) -> dict:
+        if self.strategy.key == "e1_5m":
+            return self._run_e1_5m()
         if hasattr(self.strategy, "rules"):
             return self._run_trader()
         data = self._prepare()
@@ -243,6 +245,27 @@ class Backtest:
         res = self._result(eq_ts, eq_val, days)
         res["summary"]["predictions"] = getattr(self, "predictions", None)
         return res
+
+    def _run_e1_5m(self) -> dict:
+        """E1 on 5-minute candles: nselab/e1_5m.py walks each day; saved as a normal run plus its report."""
+        from . import e1_5m
+        from .metrics import summarize
+        lots = max(1, int(self.cfg.sizing_value)) if self.cfg.sizing == "fixed_qty" else 1
+        rules = self.strategy.e1_rules(lots=lots, slippage_pct=self.cfg.slippage_pct)
+        sym = self.cfg.symbols[0]
+        out = e1_5m.backtest(rules, self.cfg.start, self.cfg.end, sym, self.cfg.capital, self.progress)
+        if not out["days"]:
+            raise ValueError("No 5-minute days with 1-minute opening candles in this date range.")
+        trades = e1_5m.trades_frame(out["df"], sym)
+        equity = e1_5m.equity_frame(trades, out["days"], self.cfg.capital)
+        self.cfg.contract, self.cfg.bars, self.cfg.timeframe, self.cfg.sessions = "OPT", "5m", "5m", "all"
+        summary = summarize(trades, equity, self.cfg.capital)
+        days = [pd.Timestamp(d) for d, _ in out["days"]]
+        summary.update({"days": len(days), "first_day": days[0].date().isoformat(), "last_day": days[-1].date().isoformat(),
+                        "skipped_signals": out["report"]["counts"], "e1_5m": out["report"]})
+        return {"config": asdict(self.cfg), "strategy": self.strategy.describe() | {"params": self.strategy.params},
+                "summary": summary, "trades": trades, "equity": equity, "orders": [],
+                "data_sources": {sym: sorted(out["report"]["sources"].values())}, "synthetic_symbols": [], "plots": []}
 
     def _maybe_enter(self, sym, signal, sig_stop, atr_v, close, ts, close_min):
         p = self.strategy.params

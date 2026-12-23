@@ -131,11 +131,17 @@ from .order_blocks import OrderBlocks  # noqa: E402
 TAG_ENTRY, TAG_TARGET, TAG_STOP, TAG_CHECK = "OL entry", "OL target", "OL stop", "OL check"
 TAG_NEXT = "OL next close"   # the candle after the entry closed on the wrong side of the signal close
 TAG_TIME = "OL time exit"    # level break T2: still behind the entry after N candles
+TAG_LADDER = "OL ladder stop"  # ladder: the stop that was moved up to a level the trade reached
 
 
 def _hm(s: str) -> int:
     h, m = s.split(":")
     return int(h) * 60 + int(m)
+
+
+def _windows(spec: str) -> list[tuple[str, str]]:
+    """'09:30-11:30, 12:30-14:30' -> [('09:30', '11:30'), ('12:30', '14:30')]"""
+    return [tuple(x.strip().split("-", 1)) for x in spec.split(",") if "-" in x]
 
 
 @dataclass
@@ -205,6 +211,17 @@ class Rules:
     ob_timeframe: int = 5          # candle minutes the order blocks are found on
     ob_window: int = 15            # minutes before the signal close in which price must reach the block
     ob_max_age: int = 75           # ignore blocks older than this many of those candles (75 x 5m = one session)
+    # 50/15 breakout (user, 2026-12-07): extra E1 conditions, entry windows; all off by default
+    body_min: float = 0.0          # E1: the signal candle's body is at least this share of its range (0.55 = 55%; 0 = off)
+    swing_cross: int = 0           # E1: price was on the other side of the level within this many minutes before the
+                                   #   signal candle ("the swing crossed the level"; 0 = off)
+    bos_filter: bool = False       # (user, 2026-12-07, from their 2 Dec trades) a break of structure the trade's way
+                                   #   (a sell needs a close below the last swing low) within `bos_window` minutes
+    bos_timeframe: int = 1         # candle minutes the swings / breaks are found on (the chart's 1-minute structure)
+    bos_window: int = 15           # the break must be at most this many minutes before the signal close
+    bos_kind: str = "any"          # any: BOS or CHoCH | bos: only a break in the existing trend (BOS)
+    confluence: str = "all"        # all: every filter switched on (E5 FVG, OB) must pass | any: an FVG or an OB is enough
+    windows: str = ""              # entry windows on top of entry_from/until, e.g. "09:30-11:30,12:30-14:30" ("" = off)
     # exits
     target: str = "next_level"     # next_level | none
     target_fill: str = "touch"     # touch: LIMIT, filled when a wick reaches it | close: a candle must close at/past it
@@ -231,6 +248,8 @@ class Rules:
     trail: str = "off"             # trailing stop (user, 2026-12-07): after each candle the stop follows the best price
                                    #   since the entry (long: highest - distance, short: lowest + distance), never back.
                                    #   off | risk: the trade's own starting stop distance | points: `trail_pts`
+                                   #   | ladder (user, 2026-12-07): no LIMIT target; when price reaches the take profit
+                                   #   the stop moves up to it and the take profit moves one level on, again and again
                                    #   2015-2026 study: lowered the success rate in every setting tried; off by default
     trail_pts: float = 20.0        # trailing distance for trail = points
     stop_order: str = "SL-M"       # SL-M | SL
@@ -308,6 +327,8 @@ def entry_signal(o: float, h: float, l: float, c: float, prev_close: float | Non
     if not r.entry_e1 or c == o:
         return None
     up = c > o
+    if r.body_min and h > l and abs(c - o) / (h - l) < r.body_min:     # strong body (50/15 breakout)
+        return None
     if (up and r.direction == "short") or (not up and r.direction == "long"):
         return None
     best, via = None, "open"
@@ -361,10 +382,12 @@ class Trader:
         if bm > 1:                              # candles can't be smaller than the bars we have
             up = lambda n: max(bm, -(-int(n) // bm) * bm)
             rules = replace(rules, timeframe=up(rules.timeframe), va_timeframe=up(rules.va_timeframe),
-                            ob_timeframe=up(rules.ob_timeframe),
+                            ob_timeframe=up(rules.ob_timeframe), bos_timeframe=up(rules.bos_timeframe),
                             entry_scalp=False)  # the scalp reads 1-minute candles
         self.bm = bm
         self.obs = OrderBlocks() if rules.ob_filter else None   # kept across days, like the chart
+        self.struct = OrderBlocks() if rules.bos_filter else None   # swings / breaks for the BOS filter
+        self.breaks: list[tuple] = []           # (close time, up?, BOS | CHoCH) of each break seen
         self.b, self.symbol, self.r = broker, symbol, rules
         self.lot = lot_size or broker.ins(symbol).lot_size
         self.sessions = sessions
@@ -426,7 +449,7 @@ class Trader:
 
     def _cancel_exits(self, reason: str, leg: int | None = None) -> None:
         for o in self.b.orders.values():
-            if o.symbol == self.symbol and o.tag in (TAG_TARGET, TAG_STOP) and o.order_type != "MARKET" \
+            if o.symbol == self.symbol and o.tag in (TAG_TARGET, TAG_STOP, TAG_LADDER) and o.order_type != "MARKET" \
                     and o.status in ("OPEN", "TRIGGER PENDING") and (leg is None or o.meta.get("leg") == leg):
                 self.b.cancel_order(o.id, reason)
 
@@ -475,6 +498,29 @@ class Trader:
     def _feed_ob(self, close_min: int) -> None:
         if self.obs is not None and (close_min - OPEN_MIN) % self.r.ob_timeframe == 0:
             self.obs.feed(*self._chunk(self.r.ob_timeframe))
+        if self.struct is not None and (close_min - OPEN_MIN) % self.r.bos_timeframe == 0:
+            n = len(self.struct.breaks)
+            self.struct.feed(*self._chunk(self.r.bos_timeframe))
+            t = self.minute_bars[-1][0] + pd.Timedelta(minutes=self.bm)
+            for _, up, kind in self.struct.breaks[n:]:
+                self.breaks.append((t, up, kind))
+            if len(self.breaks) > 200:
+                del self.breaks[:-200]
+
+    def _bos_gate(self, sig: dict) -> str | None:
+        """BOS filter: the reason to skip, or None (and the break goes into the signal's why)."""
+        r = self.r
+        t1 = pd.Timestamp(sig["closed_at"])
+        t0 = t1 - pd.Timedelta(minutes=r.bos_window)
+        buy = sig["side"] == "BUY"
+        for t, up, kind in reversed(self.breaks):
+            if t <= t0:
+                break
+            if t <= t1 and up == buy and (r.bos_kind == "any" or kind == "BOS"):
+                sig["why"] = f"{sig.get('why', '')}, {kind} {'up' if buy else 'down'} at {t:%H:%M}".lstrip(", ")
+                return None
+        what = "BOS" if r.bos_kind == "bos" else "break of structure"
+        return f"BOS: no {what} {'up' if buy else 'down'} in the last {r.bos_window} min"
 
     def _ob_gate(self, sig: dict) -> str | None:
         """OB filter: the reason to skip, or None (and the block goes into the signal's why)."""
@@ -493,6 +539,8 @@ class Trader:
         r = self.r
         if r.trail == "off":
             return
+        if r.trail == "ladder":
+            return self._ladder(h, l)
         for a in self._open_legs():
             if a["bracket"] or a["stop"] is None or not a["checked"]:
                 continue
@@ -511,6 +559,31 @@ class Trader:
             if r.stop_on == "touch":
                 self._cancel_exits("trailing stop moved", a["leg"])
                 self._rest_exits(a["leg"], ns, a["target"] if r.target_fill == "touch" else None, a["qty"], a["long"])
+
+    def _ladder(self, h: float, l: float) -> None:
+        """Ladder (user, 2026-12-07): price reached the take profit, so the stop moves up to it and the take profit
+        moves one level on. Checked after the broker played the candle, so this candle still used the old stop."""
+        r = self.r
+        for a in self._open_legs():
+            if a["bracket"] or a["target"] is None or not a["checked"]:
+                continue
+            d = 1 if a["long"] else -1
+            moved = False
+            while ((h >= a["target"]) if a["long"] else (l <= a["target"])):
+                a["stop"] = a["target"]
+                a["target"] = round_tick(a["target"] + d * r.step)
+                a["ladder"] = a.get("ladder", 0) + 1
+                moved = True
+            if not moved:
+                continue
+            ot = self.b.open_trades.get(self._key(a["leg"]))
+            if ot:                              # the trade keeps its first stop / take; the steps are listed
+                ot.meta["ladder"] = a["ladder"]
+                ot.meta.setdefault("ladder_steps", []).append({"time": self.b.now.isoformat(), "stop": a["stop"],
+                                                               "next_take": a["target"]})
+            if r.stop_on == "touch":
+                self._cancel_exits("ladder: stop moved up to the level reached", a["leg"])
+                self._rest_exits(a["leg"], a["stop"], None, a["qty"], a["long"], tag=TAG_LADDER)
 
     def _maybe_setup(self) -> None:
         if self.setup is None and len(self.minute_bars) >= 2:
@@ -797,10 +870,21 @@ class Trader:
             day_open = self.minute_bars[0][1]
             if (c <= day_open) if buy else (c >= day_open):
                 return f"E7: against the day, close {c:,.2f} is {'not above' if buy else 'not below'} the open {day_open:,.2f}"
+        if r.swing_cross:                                                  # the swing crossed the level
+            t0 = self.minute_bars[-1][0] + pd.Timedelta(minutes=self.bm - r.timeframe - r.swing_cross)
+            w = [x for x in self.minute_bars if x[0] >= t0]
+            if w and ((min(x[3] for x in w) >= L) if buy else (max(x[2] for x in w) <= L)):
+                return (f"Swing: price wasn't {'below' if buy else 'above'} {L:,.2f} in the {r.swing_cross} min "
+                        "before the signal candle")
         if r.fvg:                                                          # E5
             i = len(self.tf_c) - 1
             if all(self._fvg(i - k) != sig["side"] for k in range(3)):
-                return f"E5: no {'bullish' if buy else 'bearish'} fair value gap on this candle or the 2 before"
+                if not (r.confluence == "any" and r.ob_filter):
+                    return f"E5: no {'bullish' if buy else 'bearish'} fair value gap on this candle or the 2 before"
+                sig["fvg_ok"] = False                                      # an order block can still let it in
+            else:
+                sig["fvg_ok"] = True
+                sig["why"] = f"{sig.get('why', '')}, {'bullish' if buy else 'bearish'} fair value gap".lstrip(", ")
         dist = abs(c - L)                                                  # E2 / E8
         if (r.entry_min and dist < r.entry_min) or (r.entry_max and dist > r.entry_max):
             lo_ = f"{r.entry_min:g}" if r.entry_min else f"{r.band:g}"
@@ -829,12 +913,22 @@ class Trader:
                "closed_at": (ts + pd.Timedelta(minutes=self.bm)).isoformat()}
         if not (_hm(r.entry_from) <= close_min <= _hm(r.entry_until)):   # 2. time gate
             return self._log(sig, "skipped", reason="outside entry hours")
+        if r.windows and not any(_hm(a) <= close_min <= _hm(b) for a, b in _windows(r.windows)):
+            return self._log(sig, "skipped", reason=f"outside the entry windows ({r.windows})")
         if self.sessions:                                                 # 3. session gate
             from .sessions import session_index
             if session_index(self.sessions, close_min) is None:
                 return self._log(sig, "skipped", reason="outside session")
         if self.obs is not None:                                          # OB filter (user, 2026-12-07)
             skip = self._ob_gate(sig)
+            if skip and r.confluence == "any" and sig.get("fvg_ok"):
+                skip = None                                               # the fair value gap is enough
+            elif skip and sig.get("fvg_ok") is False:
+                skip = f"no fair value gap, and {skip}"
+            if skip:
+                return self._log(sig, "skipped", reason=skip)
+        if self.struct is not None:                                       # BOS filter (user, 2026-12-07)
+            skip = self._bos_gate(sig)
             if skip:
                 return self._log(sig, "skipped", reason=skip)
         want = 1 if sig["side"] == "BUY" else -1
@@ -906,7 +1000,8 @@ class Trader:
                 self.b.process_bar(self.symbol, ts, *bar[:4])
         self._sync_legs()
 
-    def _rest_exits(self, leg: int, stop: float | None, target: float | None, qty: int, long_: bool) -> None:
+    def _rest_exits(self, leg: int, stop: float | None, target: float | None, qty: int, long_: bool,
+                    tag: str = TAG_STOP) -> None:
         """Resting exit orders for one trade, linked one-cancels-other: SL-M (or SL) stop and LIMIT target."""
         r, b = self.r, self.b
         side = "SELL" if long_ else "BUY"
@@ -915,15 +1010,15 @@ class Trader:
         meta = {"leg": leg}
         if stop is not None:
             if ltp is not None and ((long_ and ltp <= stop) or (not long_ and ltp >= stop)):   # already through it
-                b.close_leg(self.symbol, r.product, leg, b.now, ltp, reason=TAG_STOP)
+                b.close_leg(self.symbol, r.product, leg, b.now, ltp, reason=tag)
                 return
             if r.stop_order == "SL":
                 px = stop - r.sl_buffer if long_ else stop + r.sl_buffer
-                so = b.place_order(self.symbol, side, qty, "SL", r.product, price=px, trigger=stop, tag=TAG_STOP, oco=oco, meta=meta)
+                so = b.place_order(self.symbol, side, qty, "SL", r.product, price=px, trigger=stop, tag=tag, oco=oco, meta=meta)
             else:
-                so = b.place_order(self.symbol, side, qty, "SL-M", r.product, trigger=stop, tag=TAG_STOP, oco=oco, meta=meta)
+                so = b.place_order(self.symbol, side, qty, "SL-M", r.product, trigger=stop, tag=tag, oco=oco, meta=meta)
             if so.status == "REJECTED":
-                b.close_leg(self.symbol, r.product, leg, b.now, ltp, reason=TAG_STOP)
+                b.close_leg(self.symbol, r.product, leg, b.now, ltp, reason=tag)
                 return
         if target is not None:
             b.place_order(self.symbol, side, qty, "LIMIT", r.product, price=target, tag=TAG_TARGET, oco=oco, meta=meta)
@@ -971,7 +1066,8 @@ class Trader:
         first_stop = p.get("hard_stop") if waiting else stop          # while waiting only the safety stop rests
         if r.stop_on == "close" and not waiting and not bracket:
             first_stop = None                                           # the stop is checked on each close instead
-        self._rest_exits(leg, first_stop, take if (bracket or r.target_fill == "touch") else None, f.qty, long_)
+        rest_take = (bracket or r.target_fill == "touch") and not (r.trail == "ladder" and not bracket)
+        self._rest_exits(leg, first_stop, take if rest_take else None, f.qty, long_)
 
 
 def trades_view(b, symbol: str, last_close: float | None, day=None) -> list[dict]:

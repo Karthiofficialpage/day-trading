@@ -212,6 +212,35 @@ function RuleSettings({ disabled }: { disabled: boolean }) {
               </FieldSet>
               <FieldSeparator />
               <FieldSet>
+                <FieldLegend>50/15 breakout</FieldLegend>
+                <FieldDescription>Your 7 Dec 2026 rules: a strong candle escapes a level&apos;s ±{o.bandPts} band after the swing crossed it, with an FVG and / or an order block. All off by default.</FieldDescription>
+                <div className="grid grid-cols-2 gap-3">
+                  <Choice id="rs-body" label="Strong body" value={String(t.bodyMin)} onChange={(v) => tr("bodyMin")(Number(v))}
+                    items={[["0", "Off"], ["0.5", "50% of range"], ["0.55", "55% of range"], ["0.6", "60% of range"], ["0.7", "70% of range"]]} />
+                  <Choice id="rs-swing" label="Swing crossed the level" value={String(t.swingCross)} onChange={(v) => tr("swingCross")(Number(v))}
+                    items={[["0", "Off"], ["15", "In the 15 min before"], ["30", "In the 30 min before"], ["60", "In the hour before"]]} />
+                </div>
+                <Field orientation="horizontal">
+                  <FieldLabel htmlFor="rs-ob" className="font-normal">Needs an order block the trade&apos;s way (5-min blocks, reached in the 15 min before)</FieldLabel>
+                  <Switch id="rs-ob" checked={t.obFilter} onCheckedChange={tr("obFilter")} />
+                </Field>
+                <Field orientation="horizontal">
+                  <FieldLabel htmlFor="rs-bos" className="font-normal">Needs a break of structure the trade&apos;s way first (BOS ↓ for a sell)</FieldLabel>
+                  <Switch id="rs-bos" checked={t.bosFilter} onCheckedChange={tr("bosFilter")} />
+                </Field>
+                {t.bosFilter && <div className="grid grid-cols-2 gap-3">
+                  <Choice id="rs-bosk" label="Which breaks" value={t.bosKind} onChange={tr("bosKind")} items={[["bos", "BOS (with the trend)"], ["any", "BOS or CHoCH"]]} />
+                  <Choice id="rs-bosw" label="Within" value={String(t.bosWindow)} onChange={(v) => tr("bosWindow")(Number(v))} items={[["5", "5 min"], ["10", "10 min"], ["15", "15 min"], ["20", "20 min"], ["30", "30 min"]]} />
+                  <Choice id="rs-bost" label="Structure on" value={String(t.bosTimeframe)} onChange={(v) => tr("bosTimeframe")(Number(v))} items={[["1", "1-min candles"], ["5", "5-min candles"], ["15", "15-min candles"]]} />
+                </div>}
+                {t.fvg && t.obFilter && <Choice id="rs-conf" label="Fair value gap and order block" value={t.confluence} onChange={tr("confluence")}
+                  items={[["all", "Both needed"], ["any", "Either one is enough"]]} />}
+                <Choice id="rs-win" label="Entry windows" value={t.windows} onChange={tr("windows")}
+                  help={t.windows ? "Signals whose candle closes outside these windows are skipped. Open trades still run to their exit." : undefined}
+                  items={[["", "Any time (entry hours only)"], ["09:30-11:30,12:30-14:30", "09:30–11:30 + 12:30–14:30"], ["10:30-11:30,12:30-15:00", "10:30–11:30 + 12:30–15:00"], ["12:30-15:00", "12:30–15:00"], ["13:00-15:00", "13:00–15:00 (best in the study)"]]} />
+              </FieldSet>
+              <FieldSeparator />
+              <FieldSet>
                 <FieldLegend>Exit</FieldLegend>
                 <div className="grid grid-cols-2 gap-3">
                   <Choice id="rs-tgt" label="Target" value={t.target} onChange={tr("target")} items={[["next_level", "Next level"], ["none", "None"]]} />
@@ -252,6 +281,10 @@ function RuleSettings({ disabled }: { disabled: boolean }) {
                   <FieldLabel htmlFor="rs-next" className="font-normal">Exit if the next candle closes against the signal close</FieldLabel>
                   <Switch id="rs-next" checked={t.nextClose} onCheckedChange={tr("nextClose")} />
                 </Field>
+                <Choice id="rs-trail" label="Move the stop" value={t.trail} onChange={tr("trail")}
+                  help={t.trail === "ladder" ? "No take-profit order rests. When price reaches the take profit, the stop moves up to it and the next level becomes the aim, again and again. Out on the stop or at 15:20." : t.trail !== "off" ? "After each candle the stop follows the best price since the entry, never back." : undefined}
+                  items={[["off", "Never (fixed stop)"], ["ladder", "Ladder: up to each level reached"], ["risk", "Trail by the starting risk"], ["points", "Trail by points"]]} />
+                {t.trail === "points" && <Num id="rs-tpts" label="Trail distance (pts)" value={t.trailPts} min={1} max={200} onChange={tr("trailPts")} />}
                 <Choice id="rs-so" label="Stop order" value={t.stopOrder} onChange={tr("stopOrder")} items={[["SL-M", "SL-M (market once triggered)"], ["SL", "SL (limit 5 pts past trigger)"]]} />
               </FieldSet>
               <FieldSeparator />
