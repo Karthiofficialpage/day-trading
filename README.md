@@ -37,6 +37,7 @@ It then opens your browser. You need Node.js LTS: the script installs it with Ho
 - **Smart money:** BOS / CHoCH, swing labels, order blocks (fresh / tested / broken), fair value gaps
 - **Value area:** yesterday's (or today's developing) POC, VAH, VAL and profile rows; the TPO profile
 - **Opening lines:** starting line, the 50-point levels with their ±15 bands, and real moves past a band
+- **Volume footprint:** buying and selling imbalances, live (see below)
 
 `start.command` / `start.sh` / `start.bat` build it into `tv-extension/dist` every time they run. Load it in Chrome once:
 
@@ -45,6 +46,13 @@ It then opens your browser. You need Node.js LTS: the script installs it with Ho
 3. Open or refresh a TradingView chart. The extension's button (puzzle-piece menu, pin it) switches each study on or off.
 
 After that, every start rebuilds it and the loaded extension picks up the new build within a minute by itself, already-open TradingView tabs included. It reads the bars TradingView has loaded and draws over the price pane; it adds nothing to your layout (no drawings, no indicators) and sends nothing anywhere. It relies on TradingView's page internals, so a TradingView update can break it until it is adjusted.
+
+**Volume footprint.** Set the chart type to Volume footprint (needs a TradingView plan that includes it). The extension reads TradingView's own rows for the active day, twice a second, and marks:
+
+- a **buy imbalance** where the buys in a row are more than 3 times the sells one row below, and a **sell imbalance** where the sells are more than 3 times the buys one row above;
+- a **zone** where three or more on the same side stack up, drawn until a closed candle closes through it.
+
+The ratio, stacked count, minimal volume and "Ignore zeros" are the ones in that chart's own settings, so set Row size to Manual there for steady rows. A movable panel shows the newest candle's rows, delta, CVD and the nearest zones; the extension's popup shows the same, switches each part on or off, and saves the day as CSV (Downloads › NSE Lab footprint). With several charts in one layout, a candle chart also shows the zones of a footprint chart with the same symbol and timeframe. Tests: `node --test 'tv-extension/test/*.test.mjs'`.
 
 Two things work a little differently from the Strategy Lab:
 

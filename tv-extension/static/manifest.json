@@ -3,13 +3,14 @@
   "name": "NSE Lab studies for TradingView",
   "short_name": "NSE Lab studies",
   "version": "1.0.0",
-  "description": "Draws the NSE Strategy Lab's chart studies (structure, order blocks, value area, opening lines, FVG, TPO) on TradingView charts, live and on history.",
-  "permissions": ["storage", "scripting", "alarms"],
+  "description": "Draws the NSE Strategy Lab's chart studies (structure, order blocks, value area, opening lines, FVG, TPO, footprint imbalances) on TradingView charts, live and on history, plus paper trading with a journal.",
+  "permissions": ["storage", "scripting", "alarms", "downloads"],
   "host_permissions": ["https://*.tradingview.com/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_title": "NSE Lab studies", "default_popup": "popup.html" },
   "content_scripts": [
     { "matches": ["https://*.tradingview.com/*"], "js": ["bridge.js"], "run_at": "document_start" },
+    { "matches": ["https://*.tradingview.com/*"], "js": ["paper.js", "footprint.js"], "run_at": "document_idle" },
     { "matches": ["https://*.tradingview.com/*"], "js": ["overlay.js"], "run_at": "document_idle", "world": "MAIN" }
   ]
 }

@@ -23,6 +23,7 @@ async function injectIntoOpenTabs() {
     try {
       await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["bridge.js"] })
       await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["overlay.js"], world: "MAIN" })
+      await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["paper.js", "footprint.js"] })
     } catch { /* tab still loading or not scriptable */ }
   }
 }
@@ -43,4 +44,18 @@ chrome.alarms.onAlarm.addListener(async (a: { name: string }) => {
     return
   }
   if (id && id !== seen) chrome.runtime.reload()
+})
+
+// Paper trading exports: CSV / JSON into Downloads/NSE Lab paper/ (the panel can't name a folder itself).
+chrome.runtime.onMessage.addListener((m: { type?: string; text?: string; mime?: string; filename?: string; overwrite?: boolean }) => {
+  if (m?.type !== "nselab-download" || typeof m.text !== "string" || !m.filename) return
+  const bytes = new TextEncoder().encode(m.mime === "text/csv" ? "\ufeff" + m.text : m.text)   // BOM: Excel reads ₹ right
+  let bin = ""
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000))
+  chrome.downloads.download({
+    url: `data:${m.mime ?? "text/plain"};charset=utf-8;base64,${btoa(bin)}`,
+    filename: m.filename.replace(/[^\w ./-]/g, "_"),
+    conflictAction: m.overwrite ? "overwrite" : "uniquify",
+    saveAs: false,
+  })
 })

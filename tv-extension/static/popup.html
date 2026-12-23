@@ -31,6 +31,8 @@
   .switch input:checked::after { transform: translateX(14px); }
   input[type=number], select { width: 92px; padding: 4px 6px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; }
   .hint { color: var(--muted); font-size: 11.5px; }
+  #fp-live { display: grid; gap: 7px; border-top: 1px solid var(--border); padding-top: 8px; }
+  .btn { border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; padding: 5px 10px; cursor: pointer; }
   footer { padding: 0 16px 14px; color: var(--muted); font-size: 11.5px; }
 </style>
 </head>
@@ -42,6 +44,11 @@
 <div class="sub">The Strategy Lab's chart studies for one day at a time: the last day on screen. Live, that is today; scroll or jump to an old date and they follow that day.</div>
 <main>
   <section>
+    <h2>Paper trading</h2>
+    <div class="row"><label>Trading panel on the chart</label><span class="switch"><input type="checkbox" data-k="paper" /></span></div>
+    <div class="hint">Funds, orders with stop and target, a journal and stats, saved in this browser. Export to CSV from the panel's Funds tab (Downloads › NSE Lab paper).</div>
+  </section>
+  <section>
     <h2>Smart money</h2>
     <div class="row"><label>Structure: BOS / CHoCH</label><span class="switch"><input type="checkbox" data-k="structure" /></span></div>
     <div class="row sub-row"><label>BOS</label><span class="switch"><input type="checkbox" data-k="bos" /></span></div>
@@ -51,6 +58,17 @@
     <div class="row sub-row"><label>Hide broken blocks</label><span class="switch"><input type="checkbox" data-k="obHideBroken" /></span></div>
     <div class="row"><label>Fair value gaps</label><span class="switch"><input type="checkbox" data-k="fvg" /></span></div>
     <div class="row sub-row"><label>Hide filled gaps</label><span class="switch"><input type="checkbox" data-k="fvgHideFilled" /></span></div>
+  </section>
+  <section>
+    <h2>Volume footprint</h2>
+    <div class="row"><label>Buying / selling imbalances</label><span class="switch"><input type="checkbox" data-k="footprint" /></span></div>
+    <div class="row sub-row"><label>Stacked zones on the chart</label><span class="switch"><input type="checkbox" data-k="fpZones" /></span></div>
+    <div class="row sub-row"><label>Hide broken zones</label><span class="switch"><input type="checkbox" data-k="fpHideBroken" /></span></div>
+    <div class="row sub-row"><label>Every imbalance row</label><span class="switch"><input type="checkbox" data-k="fpRows" /></span></div>
+    <div class="row sub-row"><label>Live panel on the chart</label><span class="switch"><input type="checkbox" data-k="fpPanel" /></span></div>
+    <div id="fp-live"></div>
+    <button class="btn" id="fp-csv" hidden>Save this day as CSV</button>
+    <div class="hint">Needs the chart type set to Volume footprint. The ratio, stacked count, minimal volume and ignore zeros come from that chart's own settings.</div>
   </section>
   <section>
     <h2>Value area</h2>

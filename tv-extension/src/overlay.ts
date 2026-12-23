@@ -17,6 +17,8 @@ import { renderValueArea, type ValueProfile } from "@/components/charts/value-ar
 import type { Bar } from "@/lib/api"
 import type { OpeningSetup, ToolboxSettings } from "@/lib/toolbox"
 
+import { buildRows, findStacks, findZones, RULES, type FpCandle, type Level, type Reading, type Rules, type Zone } from "./footprint/model"
+import { renderFootprint } from "./footprint/view"
 import { DEFAULTS, type Settings } from "./settings"
 
 const DAY = 86400
@@ -164,6 +166,8 @@ function charts(): Tv[] {
 type Data = {
   key: string
   symbol: string
+  res: string
+  tz: string
   day: number          // the active day (chart epoch day): the last day on screen
   bars: Bar[]          // the active day and the trading day before it, chart time
   idx: number[]        // TradingView bar index of each bar
@@ -179,7 +183,7 @@ type Data = {
   needOneMinute: boolean
 }
 
-type ChartState = { svg: SVGSVGElement; host: HTMLElement | null; data: Data | null; sig: string; clip: string }
+type ChartState = { svg: SVGSVGElement; host: HTMLElement | null; data: Data | null; sig: string; clip: string; fp: Footprint | null }
 let clipIds = 0
 const states = new WeakMap<object, ChartState>()
 const SVGNS = "http://www.w3.org/2000/svg"
@@ -274,7 +278,7 @@ function readData(c: Tv, prev: Data | null): Data | null {
   const oneMinute = res === "1"
   const setups = s.opening && intraday ? openingSetups(symbol, new Map([[day, today]]), oneMinute) : []
   return {
-    key, symbol, day, bars, idx, times, interval, dayStart, nextStart: nextStart <= last ? nextStart : null,
+    key, symbol, res, tz, day, bars, idx, times, interval, dayStart, nextStart: nextStart <= last ? nextStart : null,
     structure: (s.structure || s.orderBlocks) && bars.length >= 5 ? detectStructure(bars) : null,
     fvgs: s.fvg && today.length >= 3 ? detectFvgs(today) : [],
     tpo: s.tpo && intraday && today.length ? buildProfiles(today) : [],
@@ -282,6 +286,77 @@ function readData(c: Tv, prev: Data | null): Data | null {
     setups,
     needOneMinute: s.opening && intraday && !oneMinute && !setups.length,
   }
+}
+
+// ---------- volume footprint: TradingView's own rows, read from the chart's footprint study ----------
+type Footprint = { at: number; key: string; sig: string; state: Reading["state"]; candles: FpCandle[]; zones: Zone[]; rules: Rules; method: string | null }
+
+/** The study behind the Volume footprint chart type, if this chart is one. */
+function footprintStudy(c: Tv): Tv | null {
+  try {
+    const st = c.chartModel().mainSeries().activeStudyBinding?.()
+    return typeof st?.volumeSideMethod === "function" && typeof st.graphics === "function" ? st : null
+  } catch {
+    return null
+  }
+}
+
+/**
+ * The active day's footprints, read twice a second. They come from this chart, or from another chart of
+ * the layout with the same symbol and timeframe, so a plain candle chart can show the zones too.
+ */
+function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null {
+  if (!settings.footprint) return null
+  const now = Date.now()
+  if (prev && prev.key === d.key && now - prev.at < 500) return prev
+  const empty = (state: Reading["state"]): Footprint => ({ at: now, key: d.key, sig: state, state, candles: [], zones: [], rules: RULES, method: null })
+  if (d.interval >= DAY) return empty("intraday")
+  const src = [c, ...charts()].find((x) => {
+    try { return (x === c || (String(x.symbol()) === d.symbol && String(x.resolution()) === d.res)) && footprintStudy(x) } catch { return false }
+  })
+  if (!src) return empty("need-footprint")
+  const study = footprintStudy(src)
+  const ms = src.chartModel().mainSeries()
+  const bs = ms.bars()
+  const inp = ms.properties().childs().volFootprintStyle?.childs().inputs?.state() ?? {}
+  const num = (v: unknown, or: number) => (Number.isFinite(Number(v)) && v != null ? Number(v) : or)
+  const rules: Rules = {
+    ratioPct: num(inp.imbalancePercent, RULES.ratioPct), stacked: num(inp.stackedImbalanceCount, RULES.stacked),
+    minVolume: num(inp.minimal_imbalance_volume, RULES.minVolume), ignoreZeros: !!inp.ignore_zero_volume_for_imbalance_calc,
+  }
+  const rowSize = Number(study.rowSize())
+  const lastIdx = bs.lastIndex()
+  let liveTime: number | null = null
+  const candles: FpCandle[] = []
+  study.graphics().footprints().forEach((set: Tv) => set.forEach((f: Tv) => {
+    const v = bs.valueAt(f.index)
+    if (!v || !f.levels?.length) return
+    const time = v[0] + tzOffset(d.tz, v[0])
+    if (Math.floor(time / DAY) !== d.day) return
+    const live = f.index === lastIdx && now / 1000 < v[0] + d.interval
+    if (live) liveTime = time
+    const rows = buildRows(f.levels as Level[], rowSize, rules)
+    const buy = rows.reduce((a, r) => a + r.buy, 0), sell = rows.reduce((a, r) => a + r.sell, 0)
+    candles.push({
+      time, live, open: v[1], high: v[2], low: v[3], close: v[4], rowSize, rows, stacks: findStacks(rows, rowSize, rules.stacked),
+      buy, sell, delta: buy - sell, cvd: f.summary?.sessionCVD ?? null, poc: f.poc ?? null, vah: f.vah ?? null, val: f.val ?? null,
+    })
+  }))
+  if (!candles.length) return empty("loading")
+  candles.sort((a, b) => a.time - b.time)
+  const today = d.bars.filter((b) => Math.floor(b.time / DAY) === d.day)
+  // TradingView only sends its CVD with the summary table on; from the open, the running delta is the same sum
+  if (candles[0].time === today[0]?.time && candles.length === today.length) {
+    let sum = 0
+    for (const k of candles) { sum += k.delta; k.cvd ??= sum }
+  }
+  const zones = findZones(candles, today, liveTime)
+  const last = candles[candles.length - 1]
+  const sig = [candles.length, rowSize, JSON.stringify(rules), last.time, last.live, last.buy, last.sell, last.rows.length,
+    zones.map((z) => `${z.time},${z.bull},${z.bottom},${z.top},${z.brokenAt},${z.live}`).join(";")].join("|")
+  let method: string | null = null
+  try { method = study.volumeSideMethod().value() } catch {}
+  return { at: now, key: d.key, sig, state: "ok", candles, zones, rules, method }
 }
 
 function mapper(c: Tv, d: Data) {
@@ -338,7 +413,7 @@ function render(c: Tv) {
     const svg = document.createElementNS(SVGNS, "svg") as SVGSVGElement
     svg.setAttribute("data-nselab", "studies")
     svg.style.cssText = "position:absolute;left:0;top:0;pointer-events:none;z-index:3;overflow:hidden"
-    st = { svg, host: null, data: null, sig: "", clip: `nselab-day-${++clipIds}` }
+    st = { svg, host: null, data: null, sig: "", clip: `nselab-day-${++clipIds}`, fp: null }
     states.set(c, st)
   }
   if (!settings.on) {
@@ -361,10 +436,11 @@ function render(c: Tv) {
     st.sig = "empty"
     return
   }
+  try { st.fp = readFootprint(c, d, st.fp) } catch { st.fp = null }
   const m = mapper(c, d)
   const pal = palette()
   // redraw only when the view moved, the bars changed or a setting changed
-  const sig = [d.key, m.w, m.h, m.spacing, m.left.toFixed(2), m.toY(d.bars[0].close)?.toFixed(2), m.toY(d.bars[0].close * 1.01)?.toFixed(2), pal === DARK].join("|")
+  const sig = [d.key, m.w, m.h, m.spacing, m.left.toFixed(2), m.toY(d.bars[0].close)?.toFixed(2), m.toY(d.bars[0].close * 1.01)?.toFixed(2), pal === DARK, st.fp?.sig].join("|")
   if (sig === st.sig) return
   st.sig = sig
   const { toX, toY, w, h } = m
@@ -397,6 +473,9 @@ function render(c: Tv) {
       bull: col("--profit"), bear: col("--loss"), choch_: col("--choch"), muted: col("--muted-foreground"), bg: col("--background"),
     }, since)
   }
+  if (st.fp?.candles.length) {
+    out += renderFootprint(ctx, st.fp.candles, st.fp.zones, m.spacing, { zones: s.fpZones, hideBroken: s.fpHideBroken, rows: s.fpRows })
+  }
   // everything stays inside the active day's strip, so nothing spills onto the days around it
   const x0 = Math.max(0, m.left), x1 = Math.min(w, m.right)
   const muted = col("--muted-foreground"), bg = col("--background")
@@ -420,16 +499,95 @@ win.__nselabStudies?.stop()   // an older copy (before the extension reloaded) h
 
 let alive = true
 let raf = 0
+/**
+ * Prices for the paper trading panel (paper.js, in the extension's world): the last candle of every
+ * chart on screen, a few times a second, only when something changed.
+ */
+let quoteSig = ""
+let quoteAt = 0
+function postQuotes() {
+  const now = performance.now()
+  if (now - quoteAt < 250) return
+  quoteAt = now
+  const api = (window as any).TradingViewApi
+  let activeSym = ""
+  try { activeSym = String(api?.activeChart?.().symbol()) } catch {}
+  const quotes = []
+  for (const c of charts()) {
+    try {
+      const ms = c.chartModel().mainSeries()
+      const bs = ms.bars()
+      if (!bs || bs.isEmpty?.()) continue
+      const v = bs.valueAt(bs.lastIndex())
+      if (!v || v[4] == null) continue
+      let info: any = {}
+      try { info = ms.symbolInfo() ?? {} } catch {}
+      const symbol = String(c.symbol())
+      quotes.push({
+        symbol, name: String(info.name ?? ""), description: String(info.description ?? ""), type: String(info.type ?? ""),
+        tz: String(info.timezone ?? "Asia/Kolkata"), res: String(c.resolution()),
+        t: v[0], o: v[1], h: v[2], l: v[3], c: v[4], active: symbol === activeSym,
+      })
+    } catch { /* mid-load */ }
+  }
+  const sig = JSON.stringify(quotes)
+  if (sig === quoteSig) return
+  quoteSig = sig
+  window.postMessage({ source: "nselab-page", quotes }, "*")
+}
+
+/** The chart in front, for the footprint panel and the popup: at most twice a second, only on a change. */
+let fpSig = ""
+let fpAt = 0
+function activeFootprint(): { d: Data; fp: Footprint | null } | null {
+  const a = (window as any).TradingViewApi?.activeChart?.()
+  if (!a) return null
+  const sym = String(a.symbol()), res = String(a.resolution())
+  const c = charts().find((x) => x === a) ?? charts().find((x) => String(x.symbol()) === sym && String(x.resolution()) === res)
+  const st: ChartState | undefined = c && states.get(c)
+  return st?.data ? { d: st.data, fp: st.fp } : null
+}
+function postFootprint(force = false) {
+  const now = performance.now()
+  if (!force && now - fpAt < 500) return
+  fpAt = now
+  const cur = activeFootprint()
+  if (!cur) return
+  const { d, fp } = cur
+  const candle = fp?.candles[fp.candles.length - 1] ?? null
+  const away = (z: Zone) => (candle ? Math.max(z.bottom - candle.close, candle.close - z.top, 0) : 0)
+  const footprint: Reading = {
+    state: !settings.on || !settings.footprint ? "off" : fp?.state ?? "loading",
+    symbol: d.symbol, res: d.res, date: iso(d.day), candle,
+    zones: (fp?.zones ?? []).filter((z) => z.brokenAt == null).sort((x, y) => away(x) - away(y)).slice(0, 4),
+    rules: fp?.rules ?? RULES, method: fp?.method ?? null,
+  }
+  const sig = JSON.stringify(footprint)
+  if (!force && sig === fpSig) return
+  fpSig = sig
+  window.postMessage({ source: "nselab-page", footprint }, "*")
+}
+
 const tick = () => {
   if (!alive) return
+  try { postQuotes() } catch {}
   for (const c of charts()) {
     try { render(c) } catch { /* TradingView is mid-load or changed its internals: try again next frame */ }
   }
+  try { postFootprint() } catch {}
   raf = requestAnimationFrame(tick)
 }
 
 const onMessage = (e: MessageEvent) => {
-  if (e.source !== window || e.data?.source !== "nselab-ext" || !e.data.settings) return
+  if (e.source !== window || e.data?.source !== "nselab-ext") return
+  try {
+    if (e.data.want === "footprint") postFootprint(true)
+    if (e.data.want === "footprint-csv") {
+      const cur = activeFootprint()
+      if (cur?.fp) window.postMessage({ source: "nselab-page", footprintDay: { symbol: cur.d.symbol, res: cur.d.res, date: iso(cur.d.day), candles: cur.fp.candles } }, "*")
+    }
+  } catch { /* mid-load */ }
+  if (!e.data.settings) return
   settings = { ...DEFAULTS, ...e.data.settings }
   settingsVersion++
 }
