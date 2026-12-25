@@ -16,7 +16,7 @@ mkdirSync(dist, { recursive: true })
 
 try {
   await build({
-    entryPoints: ["overlay", "bridge", "popup", "background", "paper", "footprint"].map((n) => path.join(ext, "src", `${n}.ts`)),
+    entryPoints: ["overlay", "bridge", "popup", "background", "paper", "footprint", "day"].map((n) => path.join(ext, "src", `${n}.ts`)),
     outdir: dist,
     bundle: true,
     format: "iife",

@@ -1,15 +1,17 @@
 /** Trade lines over the chart: entry, stop and target of open trades, and entry-to-exit of closed ones. */
 import type { LayerCtx } from "@/components/charts/opening-lines"
 
-import { chartDir, mtm, pricePoints, signedPts, type PaperState } from "./model.ts"
+import { chartDir, fmtInr, mtm, pricePoints, signedPts, type PaperState } from "./model.ts"
 
 /** Times are exchange time (YYYY-MM-DD HH:MM:SS), prices are chart prices, `pts` is in the contract's price. */
 export type TradeLine = {
   id: string; symbol: string; label: string; dir: 1 | -1; auto: boolean
   entry: number; entryAt: string; pts: number
-  sl: number | null; target: number | null          // open trades only
+  sl: number | null; target: number | null
   rate: number                                      // contract points per chart point (an option's delta)
   exit: number | null; exitAt: string | null; reason: string
+  sim?: number      // number in the Day results list: not a paper trade, nothing to drag or click
+  now?: number      // ... still open at the last candle: the chart price there
 }
 
 export function tradeLines(st: PaperState): TradeLine[] {
@@ -17,7 +19,7 @@ export function tradeLines(st: PaperState): TradeLine[] {
   return [
     ...st.trades.slice(-300).map((t): TradeLine => ({
       id: t.id, symbol: t.symbol, label: t.label, dir: t.direction === "LONG" ? 1 : -1, auto: !!t.auto, entry: t.entryUnder, entryAt: t.entryAt,
-      pts: pricePoints(t.gross, t.qty), sl: null, target: null, rate: 1, exit: t.exitUnder, exitAt: t.exitAt, reason: t.reason,
+      pts: pricePoints(t.gross, t.qty), sl: t.sl ?? null, target: t.target ?? null, rate: 1, exit: t.exitUnder, exitAt: t.exitAt, reason: t.reason,
     })),
     ...st.positions.map((p): TradeLine => ({
       id: p.id, symbol: p.contract.kind === "model" ? p.contract.underlying : p.contract.symbol, label: p.label, dir: chartDir(p) > 0 ? 1 : -1,
@@ -50,12 +52,44 @@ export function renderTradeLines(ctx: LayerCtx, lines: TradeLine[]) {
     const s = up ? 1 : -1
     return `<path d="M${x} ${y + 3 * s}l-5 ${9 * s}h10z" fill="${fill}" stroke="${bg}"/>`
   }
-  let out = ""
+  /** A solid label centred on x, kept on the chart. */
+  const tag = (x: number, y: number, t: string, fill: string) => {
+    const tw = 12 + t.length * 6.2
+    const cx = Math.max(tw / 2 + 2, Math.min(w - tw / 2 - 2, x)), cy = Math.max(10, Math.min(h - 10, y))
+    return `<rect x="${cx - tw / 2}" y="${cy - 9}" width="${tw}" height="18" rx="5" fill="${fill}"/><text x="${cx}" y="${cy + 4}" font-size="11" font-weight="600" font-family="Inter, system-ui" text-anchor="middle" fill="${bg}">${esc(t)}</text>`
+  }
+  // room for full labels? otherwise just the number at the entry and the points at the exit
+  const sims = lines.filter((l) => l.sim)
+  const xs = sims.flatMap((l) => [xAt(l.entryAt), l.exitAt ? xAt(l.exitAt) : null]).filter((v): v is number => v != null)
+  const compact = sims.length > 1 && (Math.max(...xs) - Math.min(...xs)) / sims.length < 190
+  let out = "", tags = ""      // tags go on top of every line
   for (const l of lines) {
     const x = xAt(l.entryAt), y = toY(l.entry)
     if (x == null || y == null) continue
     const side = col(l.dir > 0 ? "--buy" : "--sell")
     const result = col(l.pts > 0 ? "--profit" : l.pts < 0 ? "--loss" : "--muted-foreground")
+    if (l.sim) {
+      const end = l.exitAt ? xAt(l.exitAt) : toX(bars[bars.length - 1].time), y2 = toY(l.exit ?? l.now ?? l.entry)
+      if (end == null || y2 == null) continue
+      const x2 = Math.max(end, x + 14)      // in and out on one candle still shows
+      const long = l.dir > 0
+      // the box from entry to exit, in the colour of the result
+      out += `<rect x="${x}" y="${Math.min(y, y2)}" width="${x2 - x}" height="${Math.max(2, Math.abs(y2 - y))}" fill="${result}" fill-opacity="0.16"/>`
+      for (const [p, c] of [[l.target, "--profit"], [l.sl, "--loss"]] as const) {
+        const yy = p == null ? null : toY(p)
+        if (yy != null) out += `<line x1="${x}" y1="${yy}" x2="${x2}" y2="${yy}" stroke="${col(c)}" stroke-width="1.5" stroke-dasharray="2 3"/>`
+      }
+      out += `<line x1="${x}" y1="${y}" x2="${x2}" y2="${y}" stroke="${side}" stroke-width="1.5"/>`
+      out += `<line x1="${x2}" y1="${y}" x2="${x2}" y2="${y2}" stroke="${result}" stroke-width="1.5"/>`
+      out += `<line x1="${x}" y1="${y}" x2="${x2}" y2="${y2}" stroke="${result}" stroke-width="2.5"${l.exit == null ? ' stroke-dasharray="6 4"' : ""}/>`
+      out += arrow(x, y, long, side)
+      out += `<circle cx="${x2}" cy="${y2}" r="4.5" fill="${bg}" stroke="${result}" stroke-width="2.5"/>`
+      const right = l.label.split(" ").pop()
+      tags += tag(x, y + (long ? 24 : -24), compact ? `${l.sim}` : `#${l.sim} ${right === "CE" || right === "PE" ? `Buy ${right}` : long ? "Buy" : "Sell"} ${l.entryAt.slice(11, 16)}`, side)
+      tags += tag(x2, y2 + (y2 <= y ? -18 : 18), l.exit == null ? `#${l.sim} open ${signedPts(l.pts)}`
+        : compact ? signedPts(l.pts).replace(" pts", "") : `#${l.sim} Exit ${l.exitAt!.slice(11, 16)} · ${signedPts(l.pts)}`, result)
+      continue
+    }
     if (l.exit != null && l.exitAt) {
       const x2 = xAt(l.exitAt), y2 = toY(l.exit)
       if (x2 == null || y2 == null) continue
@@ -82,5 +116,13 @@ export function renderTradeLines(ctx: LayerCtx, lines: TradeLine[]) {
     out += row(y, l.entry, `${l.auto ? "Auto " : ""}${l.label} · ${signedPts(l.pts)} · Exit ✕`, side, "exit")
     out += arrow(x, y, l.dir > 0, side)
   }
-  return out
+  return out + tags
+}
+
+/** The day's totals, across the top of the chart. */
+export function renderDayTotals(w: number, col: (v: string) => string, t: { date: string; trades: number; orders: number; wins: number; closed: number; points: number; net: number }) {
+  const c = col(t.points > 0 ? "--profit" : t.points < 0 ? "--loss" : "--muted-foreground")
+  const s = `Day results ${t.date} · ${t.trades} trades, ${t.orders} orders · won ${t.wins} of ${t.closed} · ${signedPts(t.points)} · ${t.net < 0 ? "−" : "+"}₹${fmtInr(Math.abs(t.net), 0)}`
+  const tw = 20 + s.length * 6.6
+  return `<rect x="${(w - tw) / 2}" y="8" width="${tw}" height="24" rx="7" fill="${col("--background")}" fill-opacity="0.92" stroke="${c}" stroke-width="1.5"/><text x="${w / 2}" y="24" font-size="12" font-weight="600" font-family="Inter, system-ui" text-anchor="middle" fill="${c}">${esc(s)}</text>`
 }

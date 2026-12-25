@@ -20,7 +20,8 @@ import type { OpeningSetup, ToolboxSettings } from "@/lib/toolbox"
 import { buildRows, findStacks, findZones, RULES, verdict, type FpCandle, type Level, type Reading, type Rules, type Zone } from "./footprint/model"
 import { renderFootprint } from "./footprint/view"
 import type { Signal } from "./paper/auto"
-import { chartTime, renderTradeLines, type TradeLine } from "./paper/lines"
+import { DAY_DEFAULTS, simulateDay, type DayCandle, type DayMessage, type DayPrefs, type Model } from "./paper/day"
+import { chartTime, renderDayTotals, renderTradeLines, type TradeLine } from "./paper/lines"
 import type { Quote } from "./paper/model"
 import { DEFAULTS, type Settings } from "./settings"
 
@@ -186,7 +187,7 @@ type Data = {
   needOneMinute: boolean
 }
 
-type ChartState = { trades: SVGSVGElement; tradeSig: string; svg: SVGSVGElement; host: HTMLElement | null; data: Data | null; sig: string; clip: string; fp: Footprint | null }
+type ChartState = { day: { key: string; msg: DayMessage } | null; trades: SVGSVGElement; tradeSig: string; svg: SVGSVGElement; host: HTMLElement | null; data: Data | null; sig: string; clip: string; fp: Footprint | null }
 let clipIds = 0
 const states = new WeakMap<object, ChartState>()
 const SVGNS = "http://www.w3.org/2000/svg"
@@ -280,7 +281,7 @@ function readData(c: Tv, prev: Data | null): Data | null {
   const today = days.get(day) ?? []
   const oneMinute = res === "1"
   // the auto trader takes its levels from the lines even when they are not drawn
-  const setups = (s.opening || s.paper) && intraday ? openingSetups(symbol, new Map([[day, today]]), oneMinute) : []
+  const setups = (s.opening || s.paper || s.day) && intraday ? openingSetups(symbol, new Map([[day, today]]), oneMinute) : []
   return {
     key, symbol, res, tz, day, bars, idx, times, interval, dayStart, nextStart: nextStart <= last ? nextStart : null,
     structure: (s.structure || s.orderBlocks) && bars.length >= 5 ? detectStructure(bars) : null,
@@ -425,7 +426,7 @@ function render(c: Tv) {
     trades.addEventListener("pointerdown", (e) => grab(c, trades, e))
     // TradingView must not pan or select under a tag you are holding
     for (const t of ["mousedown", "touchstart", "click", "dblclick"]) trades.addEventListener(t, (e) => e.stopPropagation())
-    st = { trades, tradeSig: "", svg, host: null, data: null, sig: "", clip: `nselab-day-${++clipIds}`, fp: null }
+    st = { day: null, trades, tradeSig: "", svg, host: null, data: null, sig: "", clip: `nselab-day-${++clipIds}`, fp: null }
     states.set(c, st)
   }
   if (!settings.on) {
@@ -433,7 +434,7 @@ function render(c: Tv) {
     st.sig = ""
     st.fp = null
   }
-  const showTrades = settings.paper && tradeList.length > 0
+  const showTrades = (settings.paper && tradeList.length > 0) || (settings.on && settings.day && dayPrefs.lines && !!st.day?.msg.result?.lines.length)
   if (!showTrades) {
     st.trades.remove()
     st.tradeSig = ""
@@ -523,18 +524,23 @@ let tradeList: TradeLine[] = []
 let drag: { id: string; level: "sl" | "target"; price: number } | null = null
 
 function drawTrades(st: ChartState, d: Data, m: ReturnType<typeof mapper>) {
-  const list = tradeList
+  const list = (settings.paper ? tradeList : [])
     .filter((l) => l.symbol === d.symbol && Math.floor(chartTime(l.entryAt) / DAY) === d.day)
     .map((l) => (drag?.id === l.id ? { ...l, [drag.level]: drag.price } : l))
+  const day = st.day?.msg
+  const result = settings.on && settings.day && dayPrefs.lines && day?.symbol === d.symbol && day.res === d.res && day.date === iso(d.day) ? day.result : null
+  if (result) list.unshift(...result.lines)
   const pal = palette()
-  const sig = JSON.stringify([list, d.key, m.w, m.h, m.spacing, m.left.toFixed(2), m.toY(d.bars[0].close)?.toFixed(2), m.toY(d.bars[0].close * 1.01)?.toFixed(2), pal === DARK])
+  const sig = JSON.stringify([list, result?.net, d.key, m.w, m.h, m.spacing, m.left.toFixed(2), m.toY(d.bars[0].close)?.toFixed(2), m.toY(d.bars[0].close * 1.01)?.toFixed(2), pal === DARK])
   if (sig === st.tradeSig) return
   st.tradeSig = sig
   const ctx: LayerCtx = { bars: d.bars, toX: m.toX, toY: m.toY, w: m.w, h: m.h, col: (v) => pal[v] ?? pal["--muted-foreground"], day: d.day }
   st.trades.setAttribute("width", String(m.w))
   st.trades.setAttribute("height", String(m.h))
   st.trades.setAttribute("viewBox", `0 0 ${m.w} ${m.h}`)
-  st.trades.innerHTML = list.length ? renderTradeLines(ctx, list) : ""
+  st.trades.innerHTML = (list.length ? renderTradeLines(ctx, list) : "") + (result?.lines.length ? renderDayTotals(m.w, ctx.col, {
+    date: iso(d.day), trades: result.lines.length, orders: result.orders, wins: result.wins, closed: result.trades.length, points: result.points, net: result.net,
+  }) : "")
 }
 
 /** Drag a stop or target tag to move it; click the entry tag to exit. paper.js owns the account and does it. */
@@ -603,6 +609,60 @@ function quoteOf(c: Tv, activeSym: string): Quote | null {
 }
 const activeSymbol = () => { try { return String((window as any).TradingViewApi?.activeChart?.().symbol()) } catch { return "" } }
 
+// ---------- day results: the whole day on screen through the auto trader's rules, apart from the paper account ----------
+let dayPrefs: DayPrefs = { ...DAY_DEFAULTS }
+let dayModel: Partial<Model> = {}
+let dayAt = 0
+let daySent = ""
+function readDay(c: Tv, st: ChartState) {
+  const d = st.data, fp = st.fp
+  const quote = quoteOf(c, "")
+  if (!d || !quote || quote.symbol !== d.symbol || quote.res !== d.res) return
+  const base = { symbol: d.symbol, res: d.res, date: iso(d.day), candles: 0, covered: 0, result: null }
+  if (!settings.footprint || fp?.state !== "ok") {
+    const state = !settings.footprint ? "off" : fp?.state ?? "loading"
+    st.day = { key: state, msg: { ...base, state } }
+    return
+  }
+  const liveT = fp.candles.find((k) => k.live)?.time ?? null
+  const now = Date.now() / 1000
+  const utc = (t: number) => t - tzOffset(d.tz, t)
+  const today = d.bars.filter((b) => Math.floor(b.time / DAY) === d.day && b.time !== liveT && utc(b.time) + d.interval <= now)
+  const verdicts = new Map(fp.candles.map((k) => [k.time, verdict(k)]))
+  const setup = d.setups[0]
+  const lines = setup?.start != null ? { start: setup.start, step: settings.step, band: settings.bandPts } : null
+  const last = today[today.length - 1]
+  const key = JSON.stringify([base.symbol, base.res, base.date, today.length, last?.close, [...verdicts].filter(([t]) => t !== liveT), lines, setup?.doji, dayPrefs, dayModel])
+  if (st.day?.key === key) return
+  const moves = lines ? realMoves(today, lines.start, lines.step, lines.band) : []
+  let m = 0, trend: 0 | 1 | -1 = 0
+  const candles = today.map((b): DayCandle => {
+    while (m < moves.length && moves[m].time <= b.time) trend = moves[m++].up ? 1 : -1
+    return { t: utc(b.time), o: b.open, h: b.high, l: b.low, c: b.close, verdict: verdicts.get(b.time) ?? null, trend }
+  })
+  st.day = { key, msg: {
+    ...base, state: "ok", candles: candles.length, covered: candles.filter((k) => k.verdict).length,
+    result: simulateDay(quote, candles, lines, !!setup?.doji, dayPrefs, dayModel),
+  } }
+}
+function postDay() {
+  const now = performance.now()
+  if (now - dayAt < 500) return
+  dayAt = now
+  for (const c of charts()) {
+    const st = states.get(c)
+    if (!st) continue
+    if (!settings.on || !settings.day) st.day = null
+    else try { readDay(c, st) } catch { /* mid-load */ }
+  }
+  const st = activeState()
+  if (!st?.day) return
+  const sig = JSON.stringify(st.day.msg)
+  if (sig === daySent) return
+  daySent = sig
+  window.postMessage({ source: "nselab-page", day: st.day.msg }, "*")
+}
+
 /** Every chart's newest closed footprint candle with the day's lines and trend, for the auto trader. */
 const signalSent = new WeakMap<object, { sig: string; at: number }>()
 let signalAt = 0
@@ -660,12 +720,16 @@ function postQuotes() {
 /** The chart in front, for the footprint panel and the popup: at most twice a second, only on a change. */
 let fpSig = ""
 let fpAt = 0
-function activeFootprint(): { d: Data; fp: Footprint | null } | null {
+function activeState(): ChartState | null {
   const a = (window as any).TradingViewApi?.activeChart?.()
   if (!a) return null
   const sym = String(a.symbol()), res = String(a.resolution())
   const c = charts().find((x) => x === a) ?? charts().find((x) => String(x.symbol()) === sym && String(x.resolution()) === res)
   const st: ChartState | undefined = c && states.get(c)
+  return st ?? null
+}
+function activeFootprint(): { d: Data; fp: Footprint | null } | null {
+  const st = activeState()
   return st?.data ? { d: st.data, fp: st.fp } : null
 }
 function postFootprint(force = false) {
@@ -696,6 +760,7 @@ const step = () => {
   }
   try { postFootprint() } catch {}
   try { postSignals() } catch {}
+  try { postDay() } catch {}
 }
 const tick = () => {
   if (!alive) return
@@ -715,6 +780,11 @@ const onMessage = (e: MessageEvent) => {
     }
   } catch { /* mid-load */ }
   if (Array.isArray(e.data.trades)) tradeList = e.data.trades
+  if (e.data.day) {
+    dayPrefs = { ...DAY_DEFAULTS, ...e.data.day.rules }
+    dayModel = e.data.day.model ?? {}
+    daySent = ""
+  }
   if (!e.data.settings) return
   settings = { ...DEFAULTS, ...e.data.settings }
   settingsVersion++
@@ -722,6 +792,7 @@ const onMessage = (e: MessageEvent) => {
 window.addEventListener("message", onMessage)
 window.postMessage({ source: "nselab-page", want: "settings" }, "*")
 window.postMessage({ source: "nselab-page", want: "trades" }, "*")
+window.postMessage({ source: "nselab-page", want: "day" }, "*")
 raf = requestAnimationFrame(tick)
 
 win.__nselabStudies = {

@@ -64,6 +64,8 @@ The ratio, stacked count, minimal volume and "Ignore zeros" are the ones in that
 
 Keep the chart on the newest candle: signals wait while an older day is on screen.
 
+**Day results (separate from paper trading).** Open any date and this panel lists every trade the same rules would have taken that whole day, with no replay, and draws them numbered on the chart. It has its own switch in the popup and its own target, stop and lots, and it never changes the paper account's P&L, points, journal or CSV. Fills are at the signal candle's close, and when one candle touches both stop and target the stop counts first. It needs that day's footprint: the panel says how many candles TradingView has loaded.
+
 Two things work a little differently from the Strategy Lab:
 
 - **Opening lines** come from the 09:15 and 09:16 one-minute candles. Open each day once on the 1-minute chart; the extension remembers it and then shows the lines on every timeframe. (Checked against the engine for 4 Dec 2026: same starting line, and the same value area on the 1-minute chart.)

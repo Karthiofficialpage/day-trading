@@ -70,6 +70,7 @@ export type Trade = {
   tags: string
   note: string
   auto?: boolean
+  sl?: number | null; target?: number | null   // where they stood at the exit (chart levels)
 }
 
 export type Fill = { id: string; at: string; date: string; label: string; side: "BUY" | "SELL"; qty: number; price: number; charges: number; reason: string }
@@ -343,7 +344,7 @@ export function close(st: PaperState, posId: string, under: number, at: string, 
     direction: chartDir(p) > 0 ? "LONG" : "SHORT",
     lots: p.lots, qty: p.qty, entry: p.entry, exit, entryUnder: p.entryUnder, exitUnder: under,
     points: round2(chartDir(p) * (under - p.entryUnder)), gross, charges: allCharges, net, reason,
-    setup: p.setup, rating: 0, mistake: "", tags: "", note: "", auto: p.auto,
+    setup: p.setup, rating: 0, mistake: "", tags: "", note: "", auto: p.auto, sl: p.sl, target: p.target,
   }
   st.positions.splice(i, 1)
   st.trades.push(t)
@@ -357,9 +358,9 @@ export function close(st: PaperState, posId: string, under: number, at: string, 
  * A new candle or tick: marks positions on that chart to market, then fires stops, targets and the
  * 15:20 square-off. Returns the trades it closed.
  */
-export function onQuote(st: PaperState, q: Quote): Trade[] {
+export function onQuote(st: PaperState, q: Quote, now = Date.now() / 1000): Trade[] {
   const closed: Trade[] = []
-  const at = quoteTime(q)
+  const at = quoteTime(q, now)
   const date = at.slice(0, 10)
   const nse = (q.tz || "Asia/Kolkata") === "Asia/Kolkata"
   for (const p of [...st.positions]) {

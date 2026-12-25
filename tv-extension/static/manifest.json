@@ -10,7 +10,7 @@
   "action": { "default_title": "NSE Lab studies", "default_popup": "popup.html" },
   "content_scripts": [
     { "matches": ["https://*.tradingview.com/*"], "js": ["bridge.js"], "run_at": "document_start" },
-    { "matches": ["https://*.tradingview.com/*"], "js": ["paper.js", "footprint.js"], "run_at": "document_idle" },
+    { "matches": ["https://*.tradingview.com/*"], "js": ["paper.js", "footprint.js", "day.js"], "run_at": "document_idle" },
     { "matches": ["https://*.tradingview.com/*"], "js": ["overlay.js"], "run_at": "document_idle", "world": "MAIN" }
   ]
 }
