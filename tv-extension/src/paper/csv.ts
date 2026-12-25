@@ -1,4 +1,4 @@
-import type { PaperState } from "./model"
+import { tradePoints, type PaperState } from "./model.ts"
 
 const cell = (v: unknown) => {
   const s = v == null ? "" : String(v)
@@ -16,6 +16,7 @@ export const tradesCsv = (st: PaperState) => table(st.trades, [
   ["entry_chart", (t) => t.entryUnder], ["exit_chart", (t) => t.exitUnder], ["points", (t) => t.points],
   ["gross", (t) => t.gross], ["charges", (t) => t.charges], ["net", (t) => t.net], ["exit_reason", (t) => t.reason],
   ["setup", (t) => t.setup], ["rating", (t) => t.rating || ""], ["mistake", (t) => t.mistake], ["tags", (t) => t.tags], ["note", (t) => t.note],
+  ["price_points", tradePoints], ["auto", (t) => (t.auto ? "yes" : "no")],
 ])
 
 export const ordersCsv = (st: PaperState) => table(st.fills, [

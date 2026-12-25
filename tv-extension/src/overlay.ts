@@ -10,15 +10,18 @@
  * Settings come from the extension's popup through bridge.js (window.postMessage).
  */
 import { renderFvgs, detectFvgs, type Fvg } from "@/components/charts/fvg"
-import { renderOpeningLines, type LayerCtx } from "@/components/charts/opening-lines"
+import { realMoves, renderOpeningLines, type LayerCtx } from "@/components/charts/opening-lines"
 import { detectStructure, renderStructure, type Structure } from "@/components/charts/smc"
 import { buildProfiles, renderProfiles, type TpoProfile } from "@/components/charts/tpo"
 import { renderValueArea, type ValueProfile } from "@/components/charts/value-area"
 import type { Bar } from "@/lib/api"
 import type { OpeningSetup, ToolboxSettings } from "@/lib/toolbox"
 
-import { buildRows, findStacks, findZones, RULES, type FpCandle, type Level, type Reading, type Rules, type Zone } from "./footprint/model"
+import { buildRows, findStacks, findZones, RULES, verdict, type FpCandle, type Level, type Reading, type Rules, type Zone } from "./footprint/model"
 import { renderFootprint } from "./footprint/view"
+import type { Signal } from "./paper/auto"
+import { chartTime, renderTradeLines, type TradeLine } from "./paper/lines"
+import type { Quote } from "./paper/model"
 import { DEFAULTS, type Settings } from "./settings"
 
 const DAY = 86400
@@ -183,7 +186,7 @@ type Data = {
   needOneMinute: boolean
 }
 
-type ChartState = { svg: SVGSVGElement; host: HTMLElement | null; data: Data | null; sig: string; clip: string; fp: Footprint | null }
+type ChartState = { trades: SVGSVGElement; tradeSig: string; svg: SVGSVGElement; host: HTMLElement | null; data: Data | null; sig: string; clip: string; fp: Footprint | null }
 let clipIds = 0
 const states = new WeakMap<object, ChartState>()
 const SVGNS = "http://www.w3.org/2000/svg"
@@ -276,7 +279,8 @@ function readData(c: Tv, prev: Data | null): Data | null {
   const days = byDay(bars)
   const today = days.get(day) ?? []
   const oneMinute = res === "1"
-  const setups = s.opening && intraday ? openingSetups(symbol, new Map([[day, today]]), oneMinute) : []
+  // the auto trader takes its levels from the lines even when they are not drawn
+  const setups = (s.opening || s.paper) && intraday ? openingSetups(symbol, new Map([[day, today]]), oneMinute) : []
   return {
     key, symbol, res, tz, day, bars, idx, times, interval, dayStart, nextStart: nextStart <= last ? nextStart : null,
     structure: (s.structure || s.orderBlocks) && bars.length >= 5 ? detectStructure(bars) : null,
@@ -289,7 +293,7 @@ function readData(c: Tv, prev: Data | null): Data | null {
 }
 
 // ---------- volume footprint: TradingView's own rows, read from the chart's footprint study ----------
-type Footprint = { at: number; key: string; sig: string; state: Reading["state"]; candles: FpCandle[]; zones: Zone[]; rules: Rules; method: string | null }
+type Footprint = { at: number; key: string; sig: string; state: Reading["state"]; candles: FpCandle[]; zones: Zone[]; rules: Rules; method: string | null; closed: Signal["candle"] }
 
 /** The study behind the Volume footprint chart type, if this chart is one. */
 function footprintStudy(c: Tv): Tv | null {
@@ -309,7 +313,7 @@ function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null
   if (!settings.footprint) return null
   const now = Date.now()
   if (prev && prev.key === d.key && now - prev.at < 500) return prev
-  const empty = (state: Reading["state"]): Footprint => ({ at: now, key: d.key, sig: state, state, candles: [], zones: [], rules: RULES, method: null })
+  const empty = (state: Reading["state"]): Footprint => ({ at: now, key: d.key, sig: state, state, candles: [], zones: [], rules: RULES, method: null, closed: null })
   if (d.interval >= DAY) return empty("intraday")
   const src = [c, ...charts()].find((x) => {
     try { return (x === c || (String(x.symbol()) === d.symbol && String(x.resolution()) === d.res)) && footprintStudy(x) } catch { return false }
@@ -328,6 +332,7 @@ function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null
   const lastIdx = bs.lastIndex()
   let liveTime: number | null = null
   const candles: FpCandle[] = []
+  let closed: Signal["candle"] = null      // the newest closed candle, if it is the last or last but one on the chart
   study.graphics().footprints().forEach((set: Tv) => set.forEach((f: Tv) => {
     const v = bs.valueAt(f.index)
     if (!v || !f.levels?.length) return
@@ -337,8 +342,10 @@ function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null
     if (live) liveTime = time
     const rows = buildRows(f.levels as Level[], rowSize, rules)
     const buy = rows.reduce((a, r) => a + r.buy, 0), sell = rows.reduce((a, r) => a + r.sell, 0)
+    const stacks = findStacks(rows, rowSize, rules.stacked)
+    if (!live && f.index >= lastIdx - 1 && v[0] > (closed?.t ?? 0)) closed = { t: v[0], prevT: bs.valueAt(f.index - 1)?.[0] ?? null, verdict: verdict({ stacks }) }
     candles.push({
-      time, live, open: v[1], high: v[2], low: v[3], close: v[4], rowSize, rows, stacks: findStacks(rows, rowSize, rules.stacked),
+      time, live, open: v[1], high: v[2], low: v[3], close: v[4], rowSize, rows, stacks,
       buy, sell, delta: buy - sell, cvd: f.summary?.sessionCVD ?? null, poc: f.poc ?? null, vah: f.vah ?? null, val: f.val ?? null,
     })
   }))
@@ -356,7 +363,7 @@ function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null
     zones.map((z) => `${z.time},${z.bull},${z.bottom},${z.top},${z.brokenAt},${z.live}`).join(";")].join("|")
   let method: string | null = null
   try { method = study.volumeSideMethod().value() } catch {}
-  return { at: now, key: d.key, sig, state: "ok", candles, zones, rules, method }
+  return { at: now, key: d.key, sig, state: "ok", candles, zones, rules, method, closed }
 }
 
 function mapper(c: Tv, d: Data) {
@@ -413,29 +420,48 @@ function render(c: Tv) {
     const svg = document.createElementNS(SVGNS, "svg") as SVGSVGElement
     svg.setAttribute("data-nselab", "studies")
     svg.style.cssText = "position:absolute;left:0;top:0;pointer-events:none;z-index:3;overflow:hidden"
-    st = { svg, host: null, data: null, sig: "", clip: `nselab-day-${++clipIds}`, fp: null }
+    const trades = svg.cloneNode() as SVGSVGElement
+    trades.style.zIndex = "4"
+    trades.addEventListener("pointerdown", (e) => grab(c, trades, e))
+    // TradingView must not pan or select under a tag you are holding
+    for (const t of ["mousedown", "touchstart", "click", "dblclick"]) trades.addEventListener(t, (e) => e.stopPropagation())
+    st = { trades, tradeSig: "", svg, host: null, data: null, sig: "", clip: `nselab-day-${++clipIds}`, fp: null }
     states.set(c, st)
   }
   if (!settings.on) {
     st.svg.remove()
     st.sig = ""
-    return
+    st.fp = null
   }
+  const showTrades = settings.paper && tradeList.length > 0
+  if (!showTrades) {
+    st.trades.remove()
+    st.tradeSig = ""
+  }
+  if (!settings.on && !showTrades) return
   try { if (!c.chartModel?.()) return } catch { return }
   const host = paneHost(c)
   if (!host) return
-  if (st.host !== host || !st.svg.isConnected) {
+  const moved = st.host !== host
+  if (settings.on && (moved || !st.svg.isConnected)) {
     host.appendChild(st.svg)
-    st.host = host
     st.sig = ""
   }
+  if (showTrades && (moved || !st.trades.isConnected)) {
+    host.appendChild(st.trades)
+    st.tradeSig = ""
+  }
+  st.host = host
   st.data = readData(c, st.data)
   const d = st.data
   if (!d) {
-    if (st.sig !== "empty") st.svg.innerHTML = ""
+    if (st.sig !== "empty") st.svg.innerHTML = st.trades.innerHTML = ""
     st.sig = "empty"
+    st.tradeSig = ""
     return
   }
+  if (showTrades) drawTrades(st, d, mapper(c, d))
+  if (!settings.on) return
   try { st.fp = readFootprint(c, d, st.fp) } catch { st.fp = null }
   const m = mapper(c, d)
   const pal = palette()
@@ -492,6 +518,65 @@ function render(c: Tv) {
     : labels
 }
 
+// ---------- paper trades on the chart ----------
+let tradeList: TradeLine[] = []
+let drag: { id: string; level: "sl" | "target"; price: number } | null = null
+
+function drawTrades(st: ChartState, d: Data, m: ReturnType<typeof mapper>) {
+  const list = tradeList
+    .filter((l) => l.symbol === d.symbol && Math.floor(chartTime(l.entryAt) / DAY) === d.day)
+    .map((l) => (drag?.id === l.id ? { ...l, [drag.level]: drag.price } : l))
+  const pal = palette()
+  const sig = JSON.stringify([list, d.key, m.w, m.h, m.spacing, m.left.toFixed(2), m.toY(d.bars[0].close)?.toFixed(2), m.toY(d.bars[0].close * 1.01)?.toFixed(2), pal === DARK])
+  if (sig === st.tradeSig) return
+  st.tradeSig = sig
+  const ctx: LayerCtx = { bars: d.bars, toX: m.toX, toY: m.toY, w: m.w, h: m.h, col: (v) => pal[v] ?? pal["--muted-foreground"], day: d.day }
+  st.trades.setAttribute("width", String(m.w))
+  st.trades.setAttribute("height", String(m.h))
+  st.trades.setAttribute("viewBox", `0 0 ${m.w} ${m.h}`)
+  st.trades.innerHTML = list.length ? renderTradeLines(ctx, list) : ""
+}
+
+/** Drag a stop or target tag to move it; click the entry tag to exit. paper.js owns the account and does it. */
+function grab(c: Tv, svg: SVGSVGElement, e: PointerEvent) {
+  const el = (e.target as Element).closest<SVGGElement>("[data-level]")
+  if (!el || e.button !== 0) return
+  e.preventDefault()
+  e.stopPropagation()
+  const id = el.dataset.id!, level = el.dataset.level as "sl" | "target" | "exit"
+  const y0 = e.clientY
+  const priceAt = (ev: PointerEvent): number | null => {
+    try {
+      const ms = c.chartModel().mainSeries()
+      const p = ms.priceScale().coordinateToPrice(ev.clientY - svg.getBoundingClientRect().top, ms.firstValue())
+      return Number.isFinite(p) ? Math.round(p * 20) / 20 : null
+    } catch { return null }
+  }
+  const move = (ev: PointerEvent) => {
+    ev.stopPropagation()
+    if (level === "exit" || (!drag && Math.abs(ev.clientY - y0) < 3)) return
+    const price = priceAt(ev)
+    if (price != null) drag = { id, level, price }
+  }
+  const end = (ev: PointerEvent) => {
+    window.removeEventListener("pointermove", move, true)
+    window.removeEventListener("pointerup", end, true)
+    window.removeEventListener("pointercancel", end, true)
+    const moved = drag
+    drag = null
+    if (ev.type === "pointercancel") return
+    if (level === "exit") {
+      if (Math.abs(ev.clientY - y0) < 4) window.postMessage({ source: "nselab-page", paper: { exit: id } }, "*")
+    } else if (moved) {
+      tradeList = tradeList.map((l) => (l.id === id ? { ...l, [level]: moved.price } : l))   // no jump back while it saves
+      window.postMessage({ source: "nselab-page", paper: { id, level, price: moved.price } }, "*")
+    }
+  }
+  window.addEventListener("pointermove", move, true)
+  window.addEventListener("pointerup", end, true)
+  window.addEventListener("pointercancel", end, true)
+}
+
 // ---------- loop ----------
 type Running = { stop: () => void }
 const win = window as unknown as { __nselabStudies?: Running }
@@ -499,6 +584,57 @@ win.__nselabStudies?.stop()   // an older copy (before the extension reloaded) h
 
 let alive = true
 let raf = 0
+function quoteOf(c: Tv, activeSym: string): Quote | null {
+  try {
+    const ms = c.chartModel().mainSeries()
+    const bs = ms.bars()
+    if (!bs || bs.isEmpty?.()) return null
+    const v = bs.valueAt(bs.lastIndex())
+    if (!v || v[4] == null) return null
+    let info: any = {}
+    try { info = ms.symbolInfo() ?? {} } catch {}
+    const symbol = String(c.symbol())
+    return {
+      symbol, name: String(info.name ?? ""), description: String(info.description ?? ""), type: String(info.type ?? ""),
+      tz: String(info.timezone ?? "Asia/Kolkata"), res: String(c.resolution()),
+      t: v[0], o: v[1], h: v[2], l: v[3], c: v[4], active: symbol === activeSym,
+    }
+  } catch { return null /* mid-load */ }
+}
+const activeSymbol = () => { try { return String((window as any).TradingViewApi?.activeChart?.().symbol()) } catch { return "" } }
+
+/** Every chart's newest closed footprint candle with the day's lines and trend, for the auto trader. */
+const signalSent = new WeakMap<object, { sig: string; at: number }>()
+let signalAt = 0
+function postSignals() {
+  const now = performance.now()
+  if (!settings.paper || now - signalAt < 250) return
+  signalAt = now
+  const activeSym = activeSymbol()
+  for (const c of charts()) {
+    const st = states.get(c), d = st?.data
+    const quote = quoteOf(c, activeSym)
+    if (!st || !d || !quote || quote.symbol !== d.symbol || quote.res !== d.res) continue
+    const on = settings.on && settings.footprint
+    const otherDay = Math.floor((quote.t + tzOffset(d.tz, quote.t)) / DAY) !== d.day
+    const candle = on && !otherDay ? st.fp?.closed ?? null : null
+    const setup = d.setups[0]
+    const lines = setup?.start != null ? { start: setup.start, step: settings.step, band: settings.bandPts } : null
+    let trend: Signal["trend"] = 0
+    if (lines && candle) {
+      const until = candle.t + tzOffset(d.tz, candle.t)
+      const moves = realMoves(d.bars.filter((b) => Math.floor(b.time / DAY) === d.day && b.time <= until), lines.start, lines.step, lines.band)
+      if (moves.length) trend = moves[moves.length - 1].up ? 1 : -1
+    }
+    const signal: Signal = { state: !on ? "off" : otherDay ? "other-day" : st.fp?.state ?? "loading", quote, candle, lines, doji: !!setup?.doji, trend }
+    // on a change, and every two seconds so the panel knows the feed is alive
+    const sig = JSON.stringify([signal.state, candle, lines, trend]), sent = signalSent.get(c)
+    if (sent?.sig === sig && now - sent.at < 2000) continue
+    signalSent.set(c, { sig, at: now })
+    window.postMessage({ source: "nselab-page", signal }, "*")
+  }
+}
+
 /**
  * Prices for the paper trading panel (paper.js, in the extension's world): the last candle of every
  * chart on screen, a few times a second, only when something changed.
@@ -509,26 +645,11 @@ function postQuotes() {
   const now = performance.now()
   if (now - quoteAt < 250) return
   quoteAt = now
-  const api = (window as any).TradingViewApi
-  let activeSym = ""
-  try { activeSym = String(api?.activeChart?.().symbol()) } catch {}
-  const quotes = []
+  const activeSym = activeSymbol()
+  const quotes: Quote[] = []
   for (const c of charts()) {
-    try {
-      const ms = c.chartModel().mainSeries()
-      const bs = ms.bars()
-      if (!bs || bs.isEmpty?.()) continue
-      const v = bs.valueAt(bs.lastIndex())
-      if (!v || v[4] == null) continue
-      let info: any = {}
-      try { info = ms.symbolInfo() ?? {} } catch {}
-      const symbol = String(c.symbol())
-      quotes.push({
-        symbol, name: String(info.name ?? ""), description: String(info.description ?? ""), type: String(info.type ?? ""),
-        tz: String(info.timezone ?? "Asia/Kolkata"), res: String(c.resolution()),
-        t: v[0], o: v[1], h: v[2], l: v[3], c: v[4], active: symbol === activeSym,
-      })
-    } catch { /* mid-load */ }
+    const q = quoteOf(c, activeSym)
+    if (q) quotes.push(q)
   }
   const sig = JSON.stringify(quotes)
   if (sig === quoteSig) return
@@ -568,15 +689,21 @@ function postFootprint(force = false) {
   window.postMessage({ source: "nselab-page", footprint }, "*")
 }
 
-const tick = () => {
-  if (!alive) return
+const step = () => {
   try { postQuotes() } catch {}
   for (const c of charts()) {
     try { render(c) } catch { /* TradingView is mid-load or changed its internals: try again next frame */ }
   }
   try { postFootprint() } catch {}
+  try { postSignals() } catch {}
+}
+const tick = () => {
+  if (!alive) return
+  step()
   raf = requestAnimationFrame(tick)
 }
+// a tab in the background gets no animation frames: keep paper stops, targets and auto trades going, slower
+const background = setInterval(() => { if (document.hidden) step() }, 1000)
 
 const onMessage = (e: MessageEvent) => {
   if (e.source !== window || e.data?.source !== "nselab-ext") return
@@ -587,18 +714,21 @@ const onMessage = (e: MessageEvent) => {
       if (cur?.fp) window.postMessage({ source: "nselab-page", footprintDay: { symbol: cur.d.symbol, res: cur.d.res, date: iso(cur.d.day), candles: cur.fp.candles } }, "*")
     }
   } catch { /* mid-load */ }
+  if (Array.isArray(e.data.trades)) tradeList = e.data.trades
   if (!e.data.settings) return
   settings = { ...DEFAULTS, ...e.data.settings }
   settingsVersion++
 }
 window.addEventListener("message", onMessage)
 window.postMessage({ source: "nselab-page", want: "settings" }, "*")
+window.postMessage({ source: "nselab-page", want: "trades" }, "*")
 raf = requestAnimationFrame(tick)
 
 win.__nselabStudies = {
   stop() {
     alive = false
     cancelAnimationFrame(raf)
+    clearInterval(background)
     window.removeEventListener("message", onMessage)
     document.querySelectorAll('svg[data-nselab="studies"]').forEach((el) => el.remove())
   },
