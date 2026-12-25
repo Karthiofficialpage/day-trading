@@ -4,6 +4,10 @@
  *   Entry   a candle closes with a stacked imbalance zone, in the zone's own direction (green for a buy zone,
  *           red for a sell zone), at a 50 level: it touched the level and closed on the trade's side of it.
  *           A level gives one trade a side until price has reached another level.
+ *   Retest  price has left a standing zone, comes back into it and closes out of it again in the zone's
+ *           direction: one entry per zone, at any price
+ *   Blocked neither entry is taken with an unbroken opposite zone between the price and the target
+ *           (looking at least 20 and at most `blockPts` points ahead)
  *   Stop    the signal candle's low for a buy, its high for a sell
  *   Exit    stop, target, or a closed candle with a zone on the opposite side
  *
@@ -12,7 +16,7 @@
  *   with the trend      target = the next 50 level          stop = behind the last level's ±15 band
  *   otherwise           target = the next level's 15 band   stop = the last level itself
  */
-import type { Verdict } from "../footprint/model.ts"
+import type { Stack, Verdict } from "../footprint/model.ts"
 import { chartDir, classify, close, fmtTime, open, quoteTime, resSeconds, round2, type AutoPrefs, type Instrument, type PaperState, type Quote, type Trade } from "./model.ts"
 
 export type Lines = { start: number; step: number; band: number }
@@ -24,12 +28,46 @@ export type Signal = {
   state: "ok" | "off" | "need-footprint" | "loading" | "intraday" | "other-day"
   quote: Quote
   candle: ({ t: number; prevT: number | null; verdict: Verdict } & Ohlc) | null
+  zones: Standing[]        // unbroken after that candle
   lines: Lines | null
   doji: boolean
   trend: 0 | Dir
 }
 
 export const SETUP = "Imbalance (auto)"
+export const RETEST = "Imbalance retest (auto)"
+const MIN_LOOK = 20
+
+/** A zone no closed candle has closed through. `left` = price has since moved clear of it, so a return is a retest. */
+export type Standing = { id: string; bull: boolean; bottom: number; top: number; rows: number; t: number; left: boolean }
+
+/** After each closed candle, the zones still standing (the same break rule as the zones drawn on the chart). */
+export function standingZones(candles: (Ohlc & { t: number; stacks: Stack[] })[]): Standing[][] {
+  let now: Standing[] = []
+  return candles.map((k) => {
+    now = now.filter((z) => (z.bull ? k.c >= z.bottom : k.c <= z.top))
+      .map((z) => (!z.left && (z.bull ? k.l > z.top : k.h < z.bottom) ? { ...z, left: true } : z))
+    now = [...now, ...k.stacks.map((s) => ({ id: `${k.t}|${s.bull ? "b" : "s"}|${round2(s.bottom)}`, bull: s.bull, bottom: s.bottom, top: s.top, rows: s.rows, t: k.t, left: false }))]
+    return now
+  })
+}
+
+/** The nearest opposite zone in the way of a trade from `price`, within reach of its target. */
+export function blocker(price: number, dir: Dir, target: number | null, zones: Standing[], a: Pick<AutoPrefs, "block" | "blockPts">): Standing | null {
+  if (!a.block) return null
+  const look = Math.min(a.blockPts, Math.max(MIN_LOOK, target == null ? Infinity : dir * (target - price)))
+  const near = (z: Standing) => dir * ((dir > 0 ? z.bottom : z.top) - price), far = (z: Standing) => dir * ((dir > 0 ? z.top : z.bottom) - price)
+  return zones.filter((z) => z.bull !== dir > 0 && far(z) > 0 && near(z) <= look).sort((x, y) => near(x) - near(y))[0] ?? null
+}
+export const zoneName = (z: Standing) => `${z.bull ? "buy" : "sell"} zone ${round2(z.bottom)}–${round2(z.top)}`
+
+/** The zones this candle came back to and closed away from, in the direction of its colour. */
+function retests(k: Ohlc & { t: number }, zones: Standing[], done: string[]): { dir: Dir; zones: Standing[] } | null {
+  const dir: Dir | 0 = k.c > k.o ? 1 : k.c < k.o ? -1 : 0
+  if (!dir) return null
+  const hit = zones.filter((z) => z.bull === dir > 0 && z.left && z.t < k.t && !done.includes(z.id) && (dir > 0 ? k.l <= z.top && k.c > z.top : k.h >= z.bottom && k.c < z.bottom))
+  return hit.length ? { dir, zones: hit } : null
+}
 const LAST_ENTRY = "15:15"
 
 type Plan = { sl: number | null; target: number | null }
@@ -123,14 +161,16 @@ export function autoStep(st: PaperState, sig: Signal, now = Date.now() / 1000): 
   if (c.t !== a.seen) {
     // just switched on, or replay jumped: start from here, never trade a candle that was already over
     const follows = a.seen > 0 && c.t > a.seen && (day(c.t) === day(a.seen) || c.prevT === a.seen)
-    if (!a.seen || day(c.t) !== day(a.seen)) a.used = []
+    if (!a.seen || day(c.t) !== day(a.seen)) a.used = a.retested = []
     const reached = touched(c, sig.lines)
     if (a.used.length && reached.some((p) => a.used.every((u) => Number(u.split("|")[0]) !== p))) a.used = []
     a.seen = c.t
     out.changed = true
     if (!follows) { a.acted = c.t; return out }
   }
-  if (a.acted >= c.t || c.verdict === "none") return out
+  if (a.acted >= c.t) return out
+  const back = a.retest ? retests(c, sig.zones, a.retested) : null
+  if (c.verdict === "none" && !back) return out
   a.acted = c.t
   out.changed = true
   const res = resSeconds(q.res)
@@ -138,13 +178,14 @@ export function autoStep(st: PaperState, sig: Signal, now = Date.now() / 1000): 
   const hhmm = fmtTime(c.t, tz).slice(11, 16)
   const say = (m: string) => { out.note = `${hhmm} ${m}`; return out }
   if (c.verdict === "both") return say("zones on both sides, skipped")
-  const dir: Dir = c.verdict === "buy" ? 1 : -1
-  const name = dir > 0 ? "buy imbalance" : "sell imbalance"
+  const dir: Dir | 0 = c.verdict === "buy" ? 1 : c.verdict === "sell" ? -1 : 0
+  const name = dir > 0 ? "buy imbalance" : dir < 0 ? "sell imbalance" : `retest of a ${zoneName(back!.zones[0])}`
   const live = now - q.t < res + 120
   if (live ? now - (c.t + res) > Math.max(15, res / 4) : c.t !== q.t) return say(`${name} seen too late, skipped`)
 
   const held = autoPosition(st, q.symbol)
   if (held) {
+    if (!dir) return out                     // a retest never closes a trade, and one trade is open already
     if (chartDir(held) === dir) return say(`${name}, already in the trade`)
     if (a.opposite === "ignore") return say(`${name}, waiting for stop or target`)
     const t = close(st, held.id, q.c, at, "Opposite imbalance")
@@ -153,28 +194,51 @@ export function autoStep(st: PaperState, sig: Signal, now = Date.now() / 1000): 
   }
   const nse = tz === "Asia/Kolkata"
   if (st.prefs.squareOff && nse && at.slice(11, 16) >= LAST_ENTRY) return say(`${name}, no new trades after ${LAST_ENTRY}`)
-  if (a.trendOnly && sig.trend !== dir) return say(`${name}, skipped: not with the trend`)
-  if (dir * (c.c - c.o) <= 0) return say(`${name}, skipped: the candle did not close ${dir > 0 ? "up" : "down"}`)
-  let key = ""
-  if (a.where === "levels") {
-    const at = entryLevel(c, dir, sig, a.used)
-    if (typeof at === "string") return say(`${name}, skipped: ${at}`)
-    key = at.key
+
+  /** Opens the trade, or says why not. */
+  const enter = (d: Dir, setup: string): string | null => {
+    if (a.trendOnly && sig.trend !== d) return "not with the trend"
+    const o = order(classify(q), d)
+    if (!o) return "auto only buys options"
+    const plan = planLevels(q.c, d, sig, a)
+    if (typeof plan === "string") return plan
+    const wall = blocker(q.c, d, plan.target, sig.zones, a)
+    if (wall) return `${zoneName(wall)} is in the way`
+    const err = open(st, { inst: o.inst, quote: q, action: o.action, lots: a.lots, slPts: null, tgtPts: null, setup })
+    if (err) return err
+    const p = st.positions[st.positions.length - 1]
+    p.auto = true
+    p.sl = plan.sl
+    p.target = plan.target
+    p.openedAt = at
+    // another chart's smaller candle may have started before this entry: only later candles' highs and lows count
+    p.barT = Math.max(q.t, c.t + res - 1)
+    out.opened = true
+    return null
   }
-  const o = order(classify(q), dir)
-  if (!o) return say(`${name}, no trade: auto only buys options`)
-  const plan = planLevels(q.c, dir, sig, a)
-  if (typeof plan === "string") return say(`${name}, skipped. ${plan}`)
-  const err = open(st, { inst: o.inst, quote: q, action: o.action, lots: a.lots, slPts: null, tgtPts: null, setup: SETUP })
-  if (err) return say(`${name}, skipped. ${err}`)
-  const p = st.positions[st.positions.length - 1]
-  if (key) a.used = [...a.used, key]
-  p.auto = true
-  p.sl = plan.sl
-  p.target = plan.target
-  p.openedAt = at
-  // another chart's smaller candle may have started before this entry: only later candles' highs and lows count
-  p.barT = Math.max(q.t, c.t + res - 1)
-  out.opened = true
-  return say(`${name}, entered`)
+  let why: string | null = null
+  if (dir) {
+    let key = ""
+    if (dir * (c.c - c.o) <= 0) why = `the candle did not close ${dir > 0 ? "up" : "down"}`
+    else if (a.where === "levels") {
+      const lv = entryLevel(c, dir, sig, a.used)
+      if (typeof lv === "string") why = lv
+      else key = lv.key
+    }
+    why ??= enter(dir, SETUP)
+    if (out.opened) {
+      if (key) a.used = [...a.used, key]
+      return say(`${name}, entered`)
+    }
+  }
+  if (back) {
+    const no = enter(back.dir, RETEST)
+    // zones on top of each other are one place: the entry uses up all of them
+    if (!no) {
+      a.retested = [...a.retested, ...back.zones.map((z) => z.id)]
+      return say(`retest of a ${zoneName(back.zones[0])}, entered`)
+    }
+    why ??= no
+  }
+  return say(`${name}, skipped: ${why}`)
 }

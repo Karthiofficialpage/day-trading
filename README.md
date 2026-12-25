@@ -58,9 +58,12 @@ The ratio, stacked count, minimal volume and "Ignore zeros" are the ones in that
 
 - **Entry:** a candle *closes* with a stacked buy zone (long) or sell zone (short), in the zone's own direction (green or red), **at a 50 level**: it touched the level and closed on the trade's side. A level gives one trade a side until price reaches another level. "Every zone" drops the level rule; on a 1-minute chart that can mean over 100 trades a day. On an index or futures chart it buys the modelled ATM CE or PE; on an option's own chart it only buys. One auto trade at a time, none after 15:15.
 - **Opposite imbalance:** a closed candle with a zone on the other side exits the trade, exits and reverses, or is ignored.
+- **Blocked:** no entry while an unbroken zone on the other side sits between the price and the target. It looks at least 20 and at most 50 points ahead (adjustable). A zone is gone once a closed candle closes through it.
+- **Retest:** price has moved clear of a standing zone, comes back into it and closes out of it again in the zone's direction. One entry per zone, away from the 50 levels too, and the blocked rule still applies.
 - **Stop:** the signal candle's low for a buy, its high for a sell.
 - **Automatic target (and stop, if you pick it)** use the opening lines and the trend (the day's last real move past a band). With the trend: target the next 50 level, stop behind the last level's ±15 band. Otherwise: target the near edge of the next level's band, stop at the last level. Each can instead be fixed to the level, the band or your own points.
 - **Trade lines:** entry, stop and target are drawn on the chart. Drag the stop or target tag to move it, click the entry tag to exit. Closed trades stay as a line from entry to exit with their points.
+- **Full NIFTY move:** every trade, target and stop shows the chart's own points (+ in your favour, − against) next to the option's. "How to read these numbers" in both panels explains them.
 - **Points** are the contract's own price (exit − entry) before charges, to compare with Zerodha's average price and LTP. On an index or futures chart the option price is modelled, so for a true comparison trade on the option's own chart.
 
 Keep the chart on the newest candle: signals wait while an older day is on screen.

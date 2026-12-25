@@ -3,12 +3,13 @@
  * account in chrome.storage.local and gets prices from the overlay (page world), which posts the last
  * candle of every chart on screen. Drawn inside a shadow root so TradingView's styles can't touch it.
  */
-import { autoPosition, autoStep, planLevels, type Signal } from "./paper/auto"
+import { autoPosition, autoStep, blocker, planLevels, zoneName, type Signal } from "./paper/auto"
 import { fundsCsv, ordersCsv, tradesCsv } from "./paper/csv"
+import { guideHtml } from "./paper/guide"
 import { tradeLines } from "./paper/lines"
 import {
   classify, close, contractPrice, fmtInr, fresh, funds, lotSizeFor, moveFunds, mtm, normalise, onQuote, open,
-  PAPER_KEY, pricePoints, quoteTime, round2, signedPts, stats, strikeFor, tradePoints,
+  PAPER_KEY, chartDir, chartNameOf, isModelled, pricePoints, quoteTime, round2, signedPts, stats, strikeFor, tradePoints,
   type AutoPrefs, type Instrument, type PaperState, type Quote, type Trade,
 } from "./paper/model"
 import { DEFAULTS, STORAGE_KEY, type Settings } from "./settings"
@@ -197,7 +198,8 @@ function tradeTab() {
     ${autoCard()}
     <h3>Positions <span class="muted">${st.positions.length || ""}</span></h3>
     ${st.positions.length ? st.positions.map(positionRow).join("") : `<div class="empty">No open positions.</div>`}
-    ${todaysTrades()}`
+    ${todaysTrades()}
+    ${guideHtml(st.prefs)}`
 }
 
 const TARGETS: [AutoPrefs["target"], string][] = [["auto", "Auto (by trend)"], ["level", "Next 50 level"], ["band", "Next level's 15 band"], ["points", "Points"], ["none", "None"]]
@@ -226,6 +228,9 @@ function autoCard() {
         ${a.stop === "points" ? `<label>Stop (chart pts)${num("stopPts", a.stopPts)}</label>` : "<span></span>"}` : ""}
       <label>Lots${num("lots", a.lots)}</label>
     </div>
+    ${sw('data-auto="block"', a.block, "Skip if an opposite zone is in the way")}
+    ${a.block ? `<label>Look ahead for zones, at most (chart pts)${num("blockPts", a.blockPts)}</label>` : ""}
+    ${sw('data-auto="retest"', a.retest, "Enter on a retest of a zone (once each)")}
     ${sw('data-auto="trendOnly"', a.trendOnly, "Only trade with the trend")}
     ${sw('data-pref="lines"', st.prefs.lines, "Trade lines on the chart")}
   </section>`
@@ -253,6 +258,8 @@ function autoStatus() {
     lines.push(`Trend: ${s.trend > 0 ? "up" : s.trend < 0 ? "down" : "none yet"}`)
     const show = (dir: 1 | -1) => {
       const p = planLevels(s.quote.c, dir, s, a)
+      const wall = typeof p === "string" ? null : blocker(s.quote.c, dir, p.target, s.zones, a)
+      if (wall) return `${dir > 0 ? "Buy" : "Sell"}: blocked by a ${zoneName(wall)}`
       return typeof p === "string" ? `${dir > 0 ? "Buy" : "Sell"}: ${p}` : `${dir > 0 ? "Buy" : "Sell"} after this candle: target ${p.target == null ? "none" : fmtInr(p.target)}, stop ${p.sl == null ? "none" : fmtInr(p.sl)}`
     }
     const both = [show(1), show(-1)]
@@ -262,13 +269,19 @@ function autoStatus() {
   return lines.map(esc).join("<br>")
 }
 
+const chartMove = (p: PaperState["positions"][number], at: number) => round2(chartDir(p) * (at - p.entryUnder))
+/** How far the target and stop are from the entry, in the chart's full points. */
+const levelPts = (p: PaperState["positions"][number]) =>
+  [["Tgt", p.target] as const, ["SL", p.sl] as const].filter(([, v]) => v != null).map(([l, v]) => `${l} ${signedPts(chartMove(p, v!)).replace(" pts", "")}`).join(" · ")
+
 function positionRow(p: PaperState["positions"][number]) {
   const m = mtm(p)
   return `<section class="card pos" data-pos="${p.id}">
     <div class="line"><b>${esc(p.label)}</b><span class="badge ${p.side === "BUY" ? "b" : "s"}">${p.side} ${p.qty}</span>
       <span class="grow"></span><span data-live="pts-${p.id}">${pts(pricePoints(m, p.qty))}</span><span data-live="pnl-${p.id}">${pnl(m)}</span></div>
+    <div class="line small"><span>${esc(chartNameOf(p.label))} ${fmtInr(p.entryUnder)} → <span data-live="under-${p.id}">${fmtInr(p.lastUnder)}</span></span><span class="grow"></span><span data-live="move-${p.id}">${pts(chartMove(p, p.lastUnder))}</span></div>
     <div class="line muted small">Avg ${fmtInr(p.entry)} · LTP <span data-live="ltp-${p.id}">${fmtInr(p.last)}</span>
-      · chart <span data-live="under-${p.id}">${fmtInr(p.lastUnder)}</span> · ${p.openedAt.slice(11, 16)}</div>
+      · ${p.openedAt.slice(11, 16)}<span class="grow"></span><span data-live="levels-${p.id}">${levelPts(p)}</span></div>
     <div class="line">
       <label class="inline">SL<input type="number" step="any" data-level="sl" value="${p.sl ?? ""}" placeholder="—"></label>
       <label class="inline">Tgt<input type="number" step="any" data-level="target" value="${p.target ?? ""}" placeholder="—"></label>
@@ -280,7 +293,7 @@ function todaysTrades() {
   const ts = st.trades.filter((t) => t.date === today()).slice().reverse()
   if (!ts.length) return ""
   return `<h3>Closed today <span class="muted">${ts.length}</span></h3>
-    ${ts.map((t) => `<div class="mini"><span>${t.exitAt.slice(11, 16)}</span><span class="grow">${esc(t.label)} · ${esc(t.reason)}</span>${pts(tradePoints(t))}${pnl(t.net)}</div>`).join("")}`
+    ${ts.map((t) => `<div class="mini"><span>${t.exitAt.slice(11, 16)}</span><span class="grow">${esc(t.label)} · ${esc(t.reason)}${isModelled(t) ? `<br><span class="muted">${esc(chartNameOf(t.label))} ${fmtInr(t.entryUnder)} → ${fmtInr(t.exitUnder)} · ${signedPts(t.points)}</span>` : ""}</span>${pts(tradePoints(t))}${pnl(t.net)}</div>`).join("")}`
 }
 
 // ---------- journal tab ----------
@@ -462,10 +475,10 @@ panel.addEventListener("change", async (e) => {
       const want = (el as HTMLInputElement).checked
       if (want && !active) { say("No price yet: open a chart"); render(); return }
       autoNote = ""
-      if (want) Object.assign(a, { on: true, owner: TAB, symbol: active!.symbol, res: active!.res, seen: 0, acted: 0, used: [] })
+      if (want) Object.assign(a, { on: true, owner: TAB, symbol: active!.symbol, res: active!.res, seen: 0, acted: 0, used: [], retested: [] })
       else a.on = false
-    } else if (d.auto === "trendOnly") a.trendOnly = (el as HTMLInputElement).checked
-    else if (d.auto === "lots" || d.auto === "targetPts" || d.auto === "stopPts") {
+    } else if (d.auto === "trendOnly" || d.auto === "block" || d.auto === "retest") a[d.auto] = (el as HTMLInputElement).checked
+    else if (d.auto === "lots" || d.auto === "blockPts" || d.auto === "targetPts" || d.auto === "stopPts") {
       const n = d.auto === "lots" ? Math.round(Number(el.value)) : Number(el.value)
       if (!(n > 0)) { render(); return }
       a[d.auto] = n
@@ -628,6 +641,8 @@ function updateLive() {
     set(`pnl-${p.id}`, pnl(mtm(p)))
     set(`pts-${p.id}`, pts(pricePoints(mtm(p), p.qty)))
     set(`ltp-${p.id}`, fmtInr(contractPrice(p, p.lastUnder)))
+    set(`move-${p.id}`, pts(chartMove(p, p.lastUnder)))
+    set(`levels-${p.id}`, levelPts(p))
     set(`under-${p.id}`, fmtInr(p.lastUnder))
   }
 }

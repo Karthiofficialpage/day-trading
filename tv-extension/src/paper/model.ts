@@ -84,6 +84,9 @@ export type AutoPrefs = {
   target: "auto" | "level" | "band" | "points" | "none"; targetPts: number
   stop: "candle" | "auto" | "level" | "band" | "points"; stopPts: number
   where: "levels" | "all"       // enter only at the 50 levels, or on every zone
+  block: boolean; blockPts: number   // skip an entry with an unbroken opposite zone ahead, looking at most this far
+  retest: boolean               // also enter when price comes back to a standing zone and turns away again
+  retested: string[]            // zones that have had their one retest entry today
   used: string[]                // levels already traded ("26000|1"), free again once price reaches another level
   opposite: "exit" | "reverse" | "ignore"
   trendOnly: boolean
@@ -132,7 +135,7 @@ export function fresh(capital = DEFAULT_CAPITAL, prefs?: Prefs): PaperState {
     ledger: [{ id: "L1", at, kind: "reset", amount: capital, balance: capital, note: "Account opened" }],
     fills: [], positions: [], trades: [],
     prefs: prefs ?? {
-      auto: { on: false, owner: "", symbol: "", res: "", lots: 1, target: "auto", targetPts: 50, stop: "candle", stopPts: 15, where: "levels", used: [], opposite: "exit", trendOnly: false, seen: 0, acted: 0 },
+      auto: { on: false, owner: "", symbol: "", res: "", lots: 1, target: "auto", targetPts: 50, stop: "candle", stopPts: 15, where: "levels", block: true, blockPts: 50, retest: true, retested: [], used: [], opposite: "exit", trendOnly: false, seen: 0, acted: 0 },
       lines: true,
       lotSizes: {}, premium: 100, delta: 0.5, shortMarginPerLot: 120000, futMarginPct: 12,
       squareOff: true, autoCsv: false, x: null, y: null, min: false, tab: "trade",
@@ -268,6 +271,13 @@ export function mtm(p: Position) {
  */
 export const pricePoints = (gross: number, qty: number) => (qty ? round2(gross / qty) : 0)
 export const tradePoints = (t: Trade) => pricePoints(t.gross, t.qty)
+/** NIFTY from "NIFTY 25600 PE": what the chart's own points are called. */
+export const chartNameOf = (label: string) => label.split(" ")[0]
+export const signed = (x: number) => signedPts(x).replace(" pts", "")
+/** The chart's full move, and the option's own when its price is modelled from the chart. */
+export const bothPts = (label: string, move: number, pts: number, modelled: boolean) =>
+  modelled ? `${chartNameOf(label)} ${signed(move)} (option ${signed(pts)})` : signedPts(pts)
+export const isModelled = (t: Trade) => t.contract === "OPT (model)"
 export const signedPts = (x: number) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${fmtInr(Math.abs(x))} pts`
 
 /** Money a position blocks, the way Kite shows it as "used margin". */

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { autoStep, planLevels } from "../src/paper/auto.ts"
+import { autoStep, blocker, planLevels, standingZones } from "../src/paper/auto.ts"
 import { simulateDay } from "../src/paper/day.ts"
 import { tradesCsv } from "../src/paper/csv.ts"
 import { tradeLines } from "../src/paper/lines.ts"
-import { fresh, normalise, onQuote, stats, tradePoints } from "../src/paper/model.ts"
+import { bothPts, fresh, normalise, onQuote, stats, tradePoints } from "../src/paper/model.ts"
 
 const T0 = Date.UTC(2026, 11, 24, 5, 0) / 1000        // 10:30 in India
 const lines = { start: 26000, step: 50, band: 15 }
@@ -14,7 +14,7 @@ const quote = (t, c, x = {}) => ({ name: "NIFTY", description: "Nifty 50", tz: "
 const open = (verdict, c) => (verdict === "buy" ? c - 5 : verdict === "sell" ? c + 5 : c)     // closes in its zone's direction
 const sig = (t, verdict, c = 26020, x = {}) => {
   const o = open(verdict, c)
-  return { state: "ok", quote: quote(t, c, x.q), lines, doji: false, trend: 0, ...x, candle: { t, prevT: t - 300, verdict, o, h: Math.max(o, c), l: Math.min(o, c), c, ...x.k } }
+  return { state: "ok", quote: quote(t, c, x.q), lines, zones: [], doji: false, trend: 0, ...x, candle: { t, prevT: t - 300, verdict, o, h: Math.max(o, c), l: Math.min(o, c), c, ...x.k } }
 }
 const account = (auto = {}, sym = IDX.symbol) => {
   const st = fresh()
@@ -125,8 +125,8 @@ test("points reach the stats, the CSV and the chart lines; older accounts still 
   assert.equal(normalise(old).prefs.lines, true)
 })
 
-const DAY_RULES = { lots: 1, where: "all", target: "auto", targetPts: 50, stop: "auto", stopPts: 15, opposite: "exit", trendOnly: false }
-const candle = (i, c, verdict = "none", x = {}) => ({ t: T0 + i * 300, o: open(verdict, c), h: Math.max(open(verdict, c), c), l: Math.min(open(verdict, c), c), c, verdict, trend: 0, ...x })
+const DAY_RULES = { lots: 1, where: "all", block: true, blockPts: 50, retest: false, target: "auto", targetPts: 50, stop: "auto", stopPts: 15, opposite: "exit", trendOnly: false }
+const candle = (i, c, verdict = "none", x = {}) => ({ t: T0 + i * 300, o: open(verdict, c), h: Math.max(open(verdict, c), c), l: Math.min(open(verdict, c), c), c, verdict, stacks: [], trend: 0, ...x })
 test("day results: a whole old day at once, first candle included, same as stepping through it", () => {
   const cs = [candle(0, 26020, "buy", { trend: 1 }), candle(1, 26030), candle(2, 26040, "sell"), candle(3, 26030, "sell"), candle(4, 26020, "none", { h: 26060 }), candle(5, 26020, "buy")]
   const r = simulateDay(quote(T0 + 9e5, 1), cs, lines, false, DAY_RULES)
@@ -190,7 +190,65 @@ test("saved rules from before move to the candle stop once, and later choices st
 })
 test("day results: the starting line is not used before 09:17", () => {
   const t = Date.UTC(2026, 11, 24, 3, 45) / 1000
-  const k = (i) => ({ t: t + i * 60, o: 25997, h: 26009, l: 25994, c: 26008, verdict: "buy", trend: 0 })
+  const k = (i) => ({ t: t + i * 60, o: 25997, h: 26009, l: 25994, c: 26008, verdict: "buy", stacks: [], trend: 0 })
   const r = simulateDay(quote(t, 1, { res: "1" }), [k(0), k(1)], lines, false, { ...DAY_RULES, ...AT })
   assert.deepEqual([r.trades.length, r.open.at], [0, "2026-12-24 09:16:00"])
+})
+
+const Z = (bull, bottom, top) => ({ bull, bottom, top, rows: 3 })
+const standing = (bull, bottom, top, x = {}) => ({ id: `${bull}${bottom}`, ...Z(bull, bottom, top), t: T0, left: false, ...x })
+test("zones stand until a close goes through them, and are left once price is clear", () => {
+  const k = (i, l, h, c, stacks = []) => ({ t: i, o: c, h, l, c, stacks })
+  const s = standingZones([k(1, 100, 120, 118, [Z(true, 105, 110)]), k(2, 108, 120, 115), k(3, 111, 120, 115), k(4, 100, 116, 105), k(5, 100, 106, 104)])
+  assert.deepEqual(s.map((zs) => zs.map((z) => z.left)), [[false], [false], [true], [true], []])
+})
+test("an opposite zone within reach of the target blocks the entry until it is closed out", () => {
+  const on = { block: true, blockPts: 50 }
+  const wall = (price, dir, target, zones, a = on) => blocker(price, dir, target, zones, a)?.bottom
+  const sell = [standing(false, 26030, 26036)]
+  assert.equal(wall(26008, 1, 26050, sell), 26030)
+  assert.equal(wall(26008, 1, 26013, sell), undefined)                        // 22 away: past the 20 it always looks
+  assert.equal(wall(26012, 1, 26015, sell), 26030)                            // 18 away: inside it
+  assert.equal(wall(25970, 1, null, sell), undefined)                         // 60 away
+  assert.equal(wall(26033, 1, 26050, sell), 26030)                            // price is inside it
+  assert.equal(wall(26040, 1, 26050, sell), undefined)                        // behind the trade
+  assert.equal(wall(26008, 1, 26050, sell, { ...on, block: false }), undefined)
+  assert.equal(wall(26040, -1, 26000, [standing(true, 26010, 26015)]), 26010)
+  const st = account({ ...AT, target: "auto" })
+  step(st, 0, "none")
+  const k = { o: 25997, h: 26009, l: 25994 }
+  const [no] = run(st, sig(T0 + 300, "buy", 26008, { k, zones: sell }))
+  assert.match(no.note, /sell zone 26030–26036 is in the way/)
+  assert.equal(run(st, sig(T0 + 600, "buy", 26008, { k }))[0].opened, true, "the level was not used up by the blocked one")
+})
+test("a retest gives one entry per zone, and zones on top of each other count as one", () => {
+  const zones = [standing(true, 26015, 26020, { left: true }), standing(true, 26017, 26022, { left: true })]
+  const back = { o: 26023, h: 26027, l: 26019 }
+  const go = (st, i, k, x = {}) => run(st, sig(T0 + i * 300, "none", 26026, { k, zones, ...x }))[0]
+  const st = account({ ...AT, retest: true })
+  step(st, 0, "none")
+  assert.equal(go(st, 1, { ...back, l: 26024 }).opened, false)                 // did not reach the zone
+  assert.equal(go(st, 2, { ...back, o: 26029 }).opened, false)                 // reached it but closed down
+  assert.equal(go(st, 3, back).opened, true)
+  assert.deepEqual([st.positions[0].setup, st.positions[0].sl], ["Imbalance retest (auto)", 26019])
+  onQuote(st, quote(T0 + 1200, 26018))
+  assert.equal(st.positions.length, 0)
+  assert.equal(go(st, 5, back).opened, false, "both zones have had their retest")
+  const other = (a, x) => { const s = account({ ...AT, ...a }); step(s, 0, "none"); return go(s, 1, back, x).opened }
+  assert.equal(other({ retest: false }), false)
+  assert.equal(other({}, { zones: [standing(true, 26015, 26020)] }), false)      // price never left it
+  assert.equal(other({}, { zones: [...zones, standing(false, 26035, 26040)] }), false)   // blocked
+})
+test("a sell zone retest buys the PE", () => {
+  const st = account(AT)
+  step(st, 0, "none")
+  run(st, sig(T0 + 300, "none", 26026, { k: { o: 26029, h: 26032, l: 26025 }, zones: [standing(false, 26030, 26035, { left: true })] }))
+  assert.deepEqual([st.positions[0].label, st.positions[0].sl], ["NIFTY 26050 PE", 26032])
+})
+test("the full chart move is shown beside the modelled option's points", () => {
+  const r = simulateDay(quote(T0, 1), [candle(0, 26020, "sell"), candle(1, 26020.75, "buy")], null, false, { ...DAY_RULES, stop: "points", target: "none" })
+  assert.deepEqual([r.moved, r.points, r.modelled, r.trades[0].exit], [-0.75, -0.35, true, 99.65])
+  assert.equal(bothPts("NIFTY 26000 PE", -0.75, -0.35, true), "NIFTY −0.75 (option −0.35)")
+  assert.equal(bothPts("NIFTY 29 Dec 26000 CE", 5, 5, false), "+5.00 pts")
+  assert.equal(simulateDay(quote(T0, 1, { symbol: "NSE:NIFTY261229C26000", type: "option" }), [], null, false, DAY_RULES).modelled, false)
 })
