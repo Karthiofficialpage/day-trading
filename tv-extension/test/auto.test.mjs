@@ -11,16 +11,20 @@ const T0 = Date.UTC(2026, 11, 24, 5, 0) / 1000        // 10:30 in India
 const lines = { start: 26000, step: 50, band: 15 }
 const IDX = { symbol: "NSE:NIFTY", type: "index" }
 const quote = (t, c, x = {}) => ({ name: "NIFTY", description: "Nifty 50", tz: "Asia/Kolkata", res: "5", t, o: c, h: c, l: c, c, active: true, ...IDX, ...x })
-const sig = (t, verdict, c = 26020, x = {}) => ({ state: "ok", quote: quote(t, c, x.q), candle: { t, prevT: t - 300, verdict }, lines, doji: false, trend: 0, ...x })
+const open = (verdict, c) => (verdict === "buy" ? c - 5 : verdict === "sell" ? c + 5 : c)     // closes in its zone's direction
+const sig = (t, verdict, c = 26020, x = {}) => {
+  const o = open(verdict, c)
+  return { state: "ok", quote: quote(t, c, x.q), lines, doji: false, trend: 0, ...x, candle: { t, prevT: t - 300, verdict, o, h: Math.max(o, c), l: Math.min(o, c), c, ...x.k } }
+}
 const account = (auto = {}, sym = IDX.symbol) => {
   const st = fresh()
-  Object.assign(st.prefs.auto, { on: true, symbol: sym, res: "5" }, auto)
+  Object.assign(st.prefs.auto, { on: true, symbol: sym, res: "5", where: "all", stop: "auto" }, auto)
   return st
 }
 /** Old candles, as in bar replay: every candle on the chart is closed. */
 const run = (st, ...signals) => signals.map((s) => { onQuote(st, s.quote); return autoStep(st, s) })
 const plan = (price, dir, trend, a = {}) => {
-  const p = planLevels(price, dir, { lines, doji: false, trend }, { ...fresh().prefs.auto, ...a })
+  const p = planLevels(price, dir, { lines, doji: false, trend, candle: null }, { ...fresh().prefs.auto, stop: "auto", ...a })
   return typeof p === "string" ? p : [p.target, p.sl]
 }
 
@@ -41,7 +45,7 @@ test("levels already reached are passed over", () => {
 })
 test("points, none, and days without lines", () => {
   assert.deepEqual(plan(26020, -1, 0, { target: "points", targetPts: 30, stop: "points", stopPts: 12 }), [25990, 26032])
-  const none = (a, doji = false) => planLevels(100, 1, { lines: null, doji, trend: 0 }, { ...fresh().prefs.auto, ...a })
+  const none = (a, doji = false) => planLevels(100, 1, { lines: null, doji, trend: 0, candle: null }, { ...fresh().prefs.auto, stop: "auto", ...a })
   assert.match(none({}), /1-minute chart/)
   assert.match(none({}, true), /Doji/)
   assert.deepEqual(none({ stop: "points", target: "none" }), { sl: 85, target: null })
@@ -121,8 +125,8 @@ test("points reach the stats, the CSV and the chart lines; older accounts still 
   assert.equal(normalise(old).prefs.lines, true)
 })
 
-const DAY_RULES = { lots: 1, target: "auto", targetPts: 50, stop: "auto", stopPts: 15, opposite: "exit", trendOnly: false }
-const candle = (i, c, verdict = "none", x = {}) => ({ t: T0 + i * 300, o: c, h: c, l: c, c, verdict, trend: 0, ...x })
+const DAY_RULES = { lots: 1, where: "all", target: "auto", targetPts: 50, stop: "auto", stopPts: 15, opposite: "exit", trendOnly: false }
+const candle = (i, c, verdict = "none", x = {}) => ({ t: T0 + i * 300, o: open(verdict, c), h: Math.max(open(verdict, c), c), l: Math.min(open(verdict, c), c), c, verdict, trend: 0, ...x })
 test("day results: a whole old day at once, first candle included, same as stepping through it", () => {
   const cs = [candle(0, 26020, "buy", { trend: 1 }), candle(1, 26030), candle(2, 26040, "sell"), candle(3, 26030, "sell"), candle(4, 26020, "none", { h: 26060 }), candle(5, 26020, "buy")]
   const r = simulateDay(quote(T0 + 9e5, 1), cs, lines, false, DAY_RULES)
@@ -144,4 +148,49 @@ test("day results: a day without opening lines says why it did not trade", () =>
   const r = simulateDay(quote(T0, 1), [candle(0, 26020, "buy")], null, false, DAY_RULES)
   assert.equal(r.trades.length, 0)
   assert.match(r.skipped[0], /1-minute chart/)
+})
+
+const AT = { where: "levels", stop: "candle", target: "none" }
+const step = (st, i, verdict, c, k) => run(st, sig(T0 + i * 300, verdict, c, { k }))[0]
+test("enters only at a 50 level, with the stop at the signal candle's low or high", () => {
+  const st = account(AT)
+  step(st, 0, "none")
+  assert.match(step(st, 1, "buy", 26030).note, /not at a level/)
+  assert.match(step(st, 2, "buy", 25999, { o: 25990, h: 26001, l: 25985 }).note, /not at a level/)      // touched it, closed below
+  assert.match(step(st, 3, "buy", 26004, { o: 26010, h: 26012, l: 25998 }).note, /did not close up/)
+  assert.equal(step(st, 4, "buy", 26008, { o: 25997, h: 26009, l: 25994 }).opened, true)
+  assert.equal(st.positions[0].sl, 25994)
+  const [out] = onQuote(st, quote(T0 + 5 * 300, 25996, { l: 25993, h: 26008, o: 26008 }))
+  assert.deepEqual([out.reason, out.exitUnder], ["Stop loss", 25994])
+  const pe = account(AT)
+  step(pe, 0, "none")
+  step(pe, 1, "sell", 26045, { o: 26052, h: 26056, l: 26044 })
+  assert.deepEqual([pe.positions[0].label, pe.positions[0].sl], ["NIFTY 26050 PE", 26056])
+})
+test("a level gives one trade a side until price reaches another level", () => {
+  const st = account(AT)
+  const buy = (i) => step(st, i, "buy", 26008, { o: 25997, h: 26009, l: 25994 })
+  step(st, 0, "none")
+  assert.equal(buy(1).opened, true)
+  assert.equal(step(st, 2, "sell", 26004, { o: 26008, h: 26008, l: 26003 }).closed.length, 1)
+  assert.match(buy(3).note, /already traded/)
+  assert.equal(step(st, 4, "sell", 25995, { o: 26004, h: 26005, l: 25994 }).opened, true, "the other side is free")
+  onQuote(st, quote(T0 + 1500, 26006))
+  step(st, 5, "none", 26052, { o: 26040, h: 26053, l: 26040 })
+  assert.equal(buy(6).opened, true)
+})
+test("saved rules from before move to the candle stop once, and later choices stay", () => {
+  const st = fresh()
+  st.prefs.auto.stop = "auto"
+  delete st.prefs.auto.where
+  const up = normalise(JSON.parse(JSON.stringify(st)))
+  assert.deepEqual([up.prefs.auto.stop, up.prefs.auto.where], ["candle", "levels"])
+  up.prefs.auto.stop = "level"
+  assert.equal(normalise(up).prefs.auto.stop, "level")
+})
+test("day results: the starting line is not used before 09:17", () => {
+  const t = Date.UTC(2026, 11, 24, 3, 45) / 1000
+  const k = (i) => ({ t: t + i * 60, o: 25997, h: 26009, l: 25994, c: 26008, verdict: "buy", trend: 0 })
+  const r = simulateDay(quote(t, 1, { res: "1" }), [k(0), k(1)], lines, false, { ...DAY_RULES, ...AT })
+  assert.deepEqual([r.trades.length, r.open.at], [0, "2026-12-24 09:16:00"])
 })

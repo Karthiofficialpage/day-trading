@@ -54,6 +54,7 @@ export function renderTradeLines(ctx: LayerCtx, lines: TradeLine[]) {
   }
   /** A solid label centred on x, kept on the chart. */
   const tag = (x: number, y: number, t: string, fill: string) => {
+    if (x < 0 || x > w || y < -30 || y > h + 30) return ""      // its candle is off screen
     const tw = 12 + t.length * 6.2
     const cx = Math.max(tw / 2 + 2, Math.min(w - tw / 2 - 2, x)), cy = Math.max(10, Math.min(h - 10, y))
     return `<rect x="${cx - tw / 2}" y="${cy - 9}" width="${tw}" height="18" rx="5" fill="${fill}"/><text x="${cx}" y="${cy + 4}" font-size="11" font-weight="600" font-family="Inter, system-ui" text-anchor="middle" fill="${bg}">${esc(t)}</text>`
@@ -119,10 +120,10 @@ export function renderTradeLines(ctx: LayerCtx, lines: TradeLine[]) {
   return out + tags
 }
 
-/** The day's totals, across the top of the chart. */
-export function renderDayTotals(w: number, col: (v: string) => string, t: { date: string; trades: number; orders: number; wins: number; closed: number; points: number; net: number }) {
-  const c = col(t.points > 0 ? "--profit" : t.points < 0 ? "--loss" : "--muted-foreground")
-  const s = `Day results ${t.date} · ${t.trades} trades, ${t.orders} orders · won ${t.wins} of ${t.closed} · ${signedPts(t.points)} · ${t.net < 0 ? "−" : "+"}₹${fmtInr(Math.abs(t.net), 0)}`
+/** The day's totals, along the bottom of the chart, clear of TradingView's legend. */
+export function renderDayTotals(w: number, h: number, col: (v: string) => string, t: { date: string; trades: number; orders: number; wins: number; closed: number; points: number; net: number }) {
+  const c = col(t.net > 0 ? "--profit" : t.net < 0 ? "--loss" : "--muted-foreground")
+  const s = `Day results ${t.date} · ${t.trades} trade${t.trades === 1 ? "" : "s"}, ${t.orders} orders · won ${t.wins} of ${t.closed} · ${signedPts(t.points)} · ${t.net < 0 ? "−" : "+"}₹${fmtInr(Math.abs(t.net), 0)}`
   const tw = 20 + s.length * 6.6
-  return `<rect x="${(w - tw) / 2}" y="8" width="${tw}" height="24" rx="7" fill="${col("--background")}" fill-opacity="0.92" stroke="${c}" stroke-width="1.5"/><text x="${w / 2}" y="24" font-size="12" font-weight="600" font-family="Inter, system-ui" text-anchor="middle" fill="${c}">${esc(s)}</text>`
+  return `<rect x="${(w - tw) / 2}" y="${h - 60}" width="${tw}" height="24" rx="7" fill="${col("--background")}" fill-opacity="0.92" stroke="${c}" stroke-width="1.5"/><text x="${w / 2}" y="${h - 44}" font-size="12" font-weight="600" font-family="Inter, system-ui" text-anchor="middle" fill="${c}">${esc(s)}</text>`
 }

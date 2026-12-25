@@ -344,7 +344,7 @@ function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null
     const rows = buildRows(f.levels as Level[], rowSize, rules)
     const buy = rows.reduce((a, r) => a + r.buy, 0), sell = rows.reduce((a, r) => a + r.sell, 0)
     const stacks = findStacks(rows, rowSize, rules.stacked)
-    if (!live && f.index >= lastIdx - 1 && v[0] > (closed?.t ?? 0)) closed = { t: v[0], prevT: bs.valueAt(f.index - 1)?.[0] ?? null, verdict: verdict({ stacks }) }
+    if (!live && f.index >= lastIdx - 1 && v[0] > (closed?.t ?? 0)) closed = { t: v[0], prevT: bs.valueAt(f.index - 1)?.[0] ?? null, verdict: verdict({ stacks }), o: v[1], h: v[2], l: v[3], c: v[4] }
     candles.push({
       time, live, open: v[1], high: v[2], low: v[3], close: v[4], rowSize, rows, stacks,
       buy, sell, delta: buy - sell, cvd: f.summary?.sessionCVD ?? null, poc: f.poc ?? null, vah: f.vah ?? null, val: f.val ?? null,
@@ -538,7 +538,7 @@ function drawTrades(st: ChartState, d: Data, m: ReturnType<typeof mapper>) {
   st.trades.setAttribute("width", String(m.w))
   st.trades.setAttribute("height", String(m.h))
   st.trades.setAttribute("viewBox", `0 0 ${m.w} ${m.h}`)
-  st.trades.innerHTML = (list.length ? renderTradeLines(ctx, list) : "") + (result?.lines.length ? renderDayTotals(m.w, ctx.col, {
+  st.trades.innerHTML = (list.length ? renderTradeLines(ctx, list) : "") + (result?.lines.length ? renderDayTotals(m.w, m.h, ctx.col, {
     date: iso(d.day), trades: result.lines.length, orders: result.orders, wins: result.wins, closed: result.trades.length, points: result.points, net: result.net,
   }) : "")
 }

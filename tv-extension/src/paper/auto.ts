@@ -1,8 +1,11 @@
 /**
  * Auto paper trading on footprint imbalances (paper money only: nothing here can reach a broker).
  *
- *   Entry   a candle closes with a stacked imbalance zone: buy zone = long, sell zone = short
- *   Exit    target, stop, or a closed candle with a zone on the opposite side
+ *   Entry   a candle closes with a stacked imbalance zone, in the zone's own direction (green for a buy zone,
+ *           red for a sell zone), at a 50 level: it touched the level and closed on the trade's side of it.
+ *           A level gives one trade a side until price has reached another level.
+ *   Stop    the signal candle's low for a buy, its high for a sell
+ *   Exit    stop, target, or a closed candle with a zone on the opposite side
  *
  * Automatic levels come from the opening lines (a level every 50 points, a ±15 band around each) and from
  * the trend, which is the day's last real move past a band:
@@ -14,12 +17,13 @@ import { chartDir, classify, close, fmtTime, open, quoteTime, resSeconds, round2
 
 export type Lines = { start: number; step: number; band: number }
 export type Dir = 1 | -1
+export type Ohlc = { o: number; h: number; l: number; c: number }
 
 /** What the overlay posts for each chart. `candle` is the newest closed candle that has a footprint. */
 export type Signal = {
   state: "ok" | "off" | "need-footprint" | "loading" | "intraday" | "other-day"
   quote: Quote
-  candle: { t: number; prevT: number | null; verdict: Verdict } | null
+  candle: ({ t: number; prevT: number | null; verdict: Verdict } & Ohlc) | null
   lines: Lines | null
   doji: boolean
   trend: 0 | Dir
@@ -30,12 +34,36 @@ const LAST_ENTRY = "15:15"
 
 type Plan = { sl: number | null; target: number | null }
 
+const noLines = (doji: boolean) => (doji ? "Doji opening: no lines today" : "No opening lines yet: open this day once on the 1-minute chart")
+
+/** The levels a candle's high and low reach. */
+export function touched(k: Ohlc, l: Lines | null): number[] {
+  if (!l || !(l.step > 0)) return []
+  const out: number[] = []
+  for (let n = Math.ceil((k.l - l.start) / l.step); l.start + n * l.step <= k.h; n++) out.push(round2(l.start + n * l.step))
+  return out
+}
+
+/** The level this signal trades at (nearest to the close), or why it is not an entry. */
+function entryLevel(k: Ohlc, dir: Dir, sig: Signal, used: string[]): { key: string } | string {
+  if (!sig.lines) return noLines(sig.doji)
+  const at = touched(k, sig.lines).filter((p) => dir * (k.c - p) > 0).sort((a, b) => Math.abs(k.c - a) - Math.abs(k.c - b))[0]
+  if (at == null) return "not at a level"
+  const key = `${at}|${dir}`
+  return used.includes(key) ? `${at} already traded on this side` : { key }
+}
+
 /** Stop and target for an entry at `price`, or why there are none. */
-export function planLevels(price: number, dir: Dir, sig: Pick<Signal, "lines" | "doji" | "trend">, a: AutoPrefs): Plan | string {
+export function planLevels(price: number, dir: Dir, sig: Pick<Signal, "lines" | "doji" | "trend"> & { candle: Ohlc | null }, a: AutoPrefs): Plan | string {
   const withTrend = sig.trend === dir
   const stop = a.stop === "auto" ? (withTrend ? "band" : "level") : a.stop
   const target = a.target === "auto" ? (withTrend ? "level" : "band") : a.target
   const plan: Plan = { sl: null, target: null }
+  if (stop === "candle") {
+    if (!sig.candle) return "Waiting for a closed candle"
+    plan.sl = round2(dir > 0 ? sig.candle.l : sig.candle.h)
+    if (dir * (price - plan.sl) <= 0) return `Price is already past the signal candle's ${dir > 0 ? "low" : "high"}`
+  }
   if (stop === "points") {
     if (!(a.stopPts > 0)) return "Set the stop points"
     plan.sl = round2(price - dir * a.stopPts)
@@ -44,15 +72,15 @@ export function planLevels(price: number, dir: Dir, sig: Pick<Signal, "lines" | 
     if (!(a.targetPts > 0)) return "Set the target points"
     plan.target = round2(price + dir * a.targetPts)
   }
-  const needLines = stop !== "points" || target === "level" || target === "band"
+  const needLines = plan.sl == null || target === "level" || target === "band"
   if (!needLines) return plan
   const l = sig.lines
-  if (!l || !(l.step > 0)) return sig.doji ? "Doji opening: no lines today, use points instead" : "No opening lines yet: open this day once on the 1-minute chart"
+  if (!l || !(l.step > 0)) return noLines(sig.doji)
   // a level closer than this is as good as reached: take the next one
   const room = Math.min(5, l.step / 10)
   const x = (dir * (price - l.start)) / l.step          // levels from the starting line, counted in the trade's direction
   const at = (k: number) => l.start + dir * k * l.step
-  if (stop !== "points") {
+  if (stop === "level" || stop === "band") {
     for (let k = Math.floor(x); plan.sl == null; k--) {
       const p = stop === "band" ? at(k) - dir * l.band : at(k)
       if (dir * (price - p) >= room) plan.sl = round2(p)
@@ -95,6 +123,9 @@ export function autoStep(st: PaperState, sig: Signal, now = Date.now() / 1000): 
   if (c.t !== a.seen) {
     // just switched on, or replay jumped: start from here, never trade a candle that was already over
     const follows = a.seen > 0 && c.t > a.seen && (day(c.t) === day(a.seen) || c.prevT === a.seen)
+    if (!a.seen || day(c.t) !== day(a.seen)) a.used = []
+    const reached = touched(c, sig.lines)
+    if (a.used.length && reached.some((p) => a.used.every((u) => Number(u.split("|")[0]) !== p))) a.used = []
     a.seen = c.t
     out.changed = true
     if (!follows) { a.acted = c.t; return out }
@@ -123,6 +154,13 @@ export function autoStep(st: PaperState, sig: Signal, now = Date.now() / 1000): 
   const nse = tz === "Asia/Kolkata"
   if (st.prefs.squareOff && nse && at.slice(11, 16) >= LAST_ENTRY) return say(`${name}, no new trades after ${LAST_ENTRY}`)
   if (a.trendOnly && sig.trend !== dir) return say(`${name}, skipped: not with the trend`)
+  if (dir * (c.c - c.o) <= 0) return say(`${name}, skipped: the candle did not close ${dir > 0 ? "up" : "down"}`)
+  let key = ""
+  if (a.where === "levels") {
+    const at = entryLevel(c, dir, sig, a.used)
+    if (typeof at === "string") return say(`${name}, skipped: ${at}`)
+    key = at.key
+  }
   const o = order(classify(q), dir)
   if (!o) return say(`${name}, no trade: auto only buys options`)
   const plan = planLevels(q.c, dir, sig, a)
@@ -130,6 +168,7 @@ export function autoStep(st: PaperState, sig: Signal, now = Date.now() / 1000): 
   const err = open(st, { inst: o.inst, quote: q, action: o.action, lots: a.lots, slPts: null, tgtPts: null, setup: SETUP })
   if (err) return say(`${name}, skipped. ${err}`)
   const p = st.positions[st.positions.length - 1]
+  if (key) a.used = [...a.used, key]
   p.auto = true
   p.sl = plan.sl
   p.target = plan.target
