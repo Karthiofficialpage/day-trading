@@ -21,6 +21,7 @@ export type DayCandle = { t: number; o: number; h: number; l: number; c: number;
 export type DayResult = {
   trades: Trade[]
   open: { label: string; at: string; entry: number; pts: number; pnl: number } | null    // the day isn't over yet
+  orders: number      // every buy and sell, the way Zerodha's order book counts them: two for a closed trade
   points: number; net: number; wins: number
   skipped: string[]
   lines: TradeLine[]
@@ -51,10 +52,11 @@ export function simulateDay(base: Quote, candles: DayCandle[], lines: Lines | nu
   return {
     trades: st.trades,
     open: p ? { label: p.label, at: p.openedAt, entry: p.entry, pts: pricePoints(mtm(p), p.qty), pnl: mtm(p) } : null,
+    orders: st.fills.length,
     points: round2(st.trades.reduce((a, t) => a + tradePoints(t), 0)),
     net: round2(st.trades.reduce((a, t) => a + t.net, 0)),
     wins: st.trades.filter((t) => t.net > 0).length,
     skipped,
-    lines: tradeLines(st).map((l, i) => ({ ...l, id: `day-${i + 1}`, sim: i + 1 })),
+    lines: tradeLines(st).map((l, i) => ({ ...l, id: `day-${i + 1}`, sim: i + 1, now: l.exit == null ? p?.lastUnder : undefined })),
   }
 }

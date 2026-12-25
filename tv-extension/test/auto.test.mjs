@@ -129,6 +129,7 @@ test("day results: a whole old day at once, first candle included, same as stepp
   assert.deepEqual(r.trades.map((t) => [t.label, t.reason, tradePoints(t)]), [["NIFTY 26000 CE", "Opposite imbalance", 10], ["NIFTY 26050 PE", "Stop loss", -10]])
   assert.equal(r.trades[0].entryAt, "2026-12-24 10:30:00")
   assert.equal(r.points, 0)
+  assert.equal(r.orders, 5)       // two closed trades and one still open
   assert.equal(r.open.label, "NIFTY 26000 CE")
   assert.deepEqual(r.lines.map((l) => l.sim), [1, 2, 3])
 })

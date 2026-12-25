@@ -21,7 +21,7 @@ import { buildRows, findStacks, findZones, RULES, verdict, type FpCandle, type L
 import { renderFootprint } from "./footprint/view"
 import type { Signal } from "./paper/auto"
 import { DAY_DEFAULTS, simulateDay, type DayCandle, type DayMessage, type DayPrefs, type Model } from "./paper/day"
-import { chartTime, renderTradeLines, type TradeLine } from "./paper/lines"
+import { chartTime, renderDayTotals, renderTradeLines, type TradeLine } from "./paper/lines"
 import type { Quote } from "./paper/model"
 import { DEFAULTS, type Settings } from "./settings"
 
@@ -528,16 +528,19 @@ function drawTrades(st: ChartState, d: Data, m: ReturnType<typeof mapper>) {
     .filter((l) => l.symbol === d.symbol && Math.floor(chartTime(l.entryAt) / DAY) === d.day)
     .map((l) => (drag?.id === l.id ? { ...l, [drag.level]: drag.price } : l))
   const day = st.day?.msg
-  if (settings.on && settings.day && dayPrefs.lines && day?.result && day.symbol === d.symbol && day.res === d.res && day.date === iso(d.day)) list.unshift(...day.result.lines)
+  const result = settings.on && settings.day && dayPrefs.lines && day?.symbol === d.symbol && day.res === d.res && day.date === iso(d.day) ? day.result : null
+  if (result) list.unshift(...result.lines)
   const pal = palette()
-  const sig = JSON.stringify([list, d.key, m.w, m.h, m.spacing, m.left.toFixed(2), m.toY(d.bars[0].close)?.toFixed(2), m.toY(d.bars[0].close * 1.01)?.toFixed(2), pal === DARK])
+  const sig = JSON.stringify([list, result?.net, d.key, m.w, m.h, m.spacing, m.left.toFixed(2), m.toY(d.bars[0].close)?.toFixed(2), m.toY(d.bars[0].close * 1.01)?.toFixed(2), pal === DARK])
   if (sig === st.tradeSig) return
   st.tradeSig = sig
   const ctx: LayerCtx = { bars: d.bars, toX: m.toX, toY: m.toY, w: m.w, h: m.h, col: (v) => pal[v] ?? pal["--muted-foreground"], day: d.day }
   st.trades.setAttribute("width", String(m.w))
   st.trades.setAttribute("height", String(m.h))
   st.trades.setAttribute("viewBox", `0 0 ${m.w} ${m.h}`)
-  st.trades.innerHTML = list.length ? renderTradeLines(ctx, list) : ""
+  st.trades.innerHTML = (list.length ? renderTradeLines(ctx, list) : "") + (result?.lines.length ? renderDayTotals(m.w, ctx.col, {
+    date: iso(d.day), trades: result.lines.length, orders: result.orders, wins: result.wins, closed: result.trades.length, points: result.points, net: result.net,
+  }) : "")
 }
 
 /** Drag a stop or target tag to move it; click the entry tag to exit. paper.js owns the account and does it. */

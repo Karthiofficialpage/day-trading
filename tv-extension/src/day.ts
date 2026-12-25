@@ -72,6 +72,7 @@ function resultHtml() {
   const n = r.trades.length
   return `<div class="totals"><div><span class="muted">Points</span><b>${pts(r.points)}</b></div><div><span class="muted">After charges</span><b>${inr(r.net)}</b></div>
       <div><span class="muted">Won</span><b>${r.wins} of ${n}</b></div></div>
+    <div class="muted">${n + (r.open ? 1 : 0)} trades, ${r.orders} orders (each buy and each sell counts as one)</div>
     ${msg.covered < msg.candles ? `<div class="down">Footprint loaded for ${msg.covered} of ${msg.candles} candles, so trades may be missing. Zoom out until the whole day is on screen.</div>` : ""}
     ${r.trades.map((t, i) => `<div class="trade"><div><b>${i + 1}. ${esc(t.label)}</b><b>${pts(tradePoints(t))}</b></div>
       <div class="muted"><span>${t.entryAt.slice(11, 16)} → ${t.exitAt.slice(11, 16)} · ${fmtInr(t.entry)} → ${fmtInr(t.exit)}</span>${inr(t.net)}</div>
