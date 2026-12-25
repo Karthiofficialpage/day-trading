@@ -82,7 +82,9 @@ export type AutoPrefs = {
   symbol: string; res: string   // the chart it was switched on for
   lots: number
   target: "auto" | "level" | "band" | "points" | "none"; targetPts: number
-  stop: "auto" | "level" | "band" | "points"; stopPts: number
+  stop: "candle" | "auto" | "level" | "band" | "points"; stopPts: number
+  where: "levels" | "all"       // enter only at the 50 levels, or on every zone
+  used: string[]                // levels already traded ("26000|1"), free again once price reaches another level
   opposite: "exit" | "reverse" | "ignore"
   trendOnly: boolean
   seen: number; acted: number   // the last closed candle seen, and the last one acted on (UTC seconds)
@@ -130,7 +132,7 @@ export function fresh(capital = DEFAULT_CAPITAL, prefs?: Prefs): PaperState {
     ledger: [{ id: "L1", at, kind: "reset", amount: capital, balance: capital, note: "Account opened" }],
     fills: [], positions: [], trades: [],
     prefs: prefs ?? {
-      auto: { on: false, owner: "", symbol: "", res: "", lots: 1, target: "auto", targetPts: 50, stop: "auto", stopPts: 15, opposite: "exit", trendOnly: false, seen: 0, acted: 0 },
+      auto: { on: false, owner: "", symbol: "", res: "", lots: 1, target: "auto", targetPts: 50, stop: "candle", stopPts: 15, where: "levels", used: [], opposite: "exit", trendOnly: false, seen: 0, acted: 0 },
       lines: true,
       lotSizes: {}, premium: 100, delta: 0.5, shortMarginPerLot: 120000, futMarginPct: 12,
       squareOff: true, autoCsv: false, x: null, y: null, min: false, tab: "trade",
@@ -138,11 +140,14 @@ export function fresh(capital = DEFAULT_CAPITAL, prefs?: Prefs): PaperState {
   }
 }
 
+/** Rules saved before entries were tied to the levels: the stop moves to the signal candle too (user, 25 Dec 2026). */
+export const upgradeRules = <T extends { where?: unknown; stop?: unknown }>(r: T | undefined): Partial<T> => (!r ? {} : r.where ? r : { ...r, stop: "candle" })
+
 export function normalise(v: unknown): PaperState {
   const s = v as PaperState | undefined
   if (!s || s.v !== 1) return fresh()
   const f = fresh()
-  return { ...f, ...s, prefs: { ...f.prefs, ...(s.prefs ?? {}), auto: { ...f.prefs.auto, ...(s.prefs?.auto ?? {}) } } }
+  return { ...f, ...s, prefs: { ...f.prefs, ...(s.prefs ?? {}), auto: { ...f.prefs.auto, ...upgradeRules(s.prefs?.auto) } } }
 }
 
 // ---------- charges (engine/nselab/broker/charges.py, conf/charges.yaml) ----------

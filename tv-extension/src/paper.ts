@@ -201,7 +201,8 @@ function tradeTab() {
 }
 
 const TARGETS: [AutoPrefs["target"], string][] = [["auto", "Auto (by trend)"], ["level", "Next 50 level"], ["band", "Next level's 15 band"], ["points", "Points"], ["none", "None"]]
-const STOPS: [AutoPrefs["stop"], string][] = [["auto", "Auto (by trend)"], ["level", "Last 50 level"], ["band", "Behind its 15 band"], ["points", "Points"]]
+const WHERE: [AutoPrefs["where"], string][] = [["levels", "Only at a 50 level"], ["all", "Every zone"]]
+const STOPS: [AutoPrefs["stop"], string][] = [["candle", "Signal candle low / high"], ["auto", "Auto (by trend)"], ["level", "Last 50 level"], ["band", "Behind its 15 band"], ["points", "Points"]]
 const OPPOSITE: [AutoPrefs["opposite"], string][] = [["exit", "Exit"], ["reverse", "Exit and reverse"], ["ignore", "Keep the trade"]]
 const named = (label: string) => label.replace("50 level", `${settings.step} level`).replace("15 band", `${settings.bandPts} band`)
 
@@ -216,12 +217,13 @@ function autoCard() {
     ${sw('data-auto="on"', on, "<b>Trade footprint imbalances</b>")}
     <div class="muted small" data-live="auto">${autoStatus()}</div>
     <div class="grid">
+      <label>Enter${pick("where", WHERE, a.where)}</label>
+      <label>Opposite imbalance${pick("opposite", OPPOSITE, a.opposite)}</label>
       <label>Target${pick("target", TARGETS, a.target)}</label>
       <label>Stop loss${pick("stop", STOPS, a.stop)}</label>
       ${a.target === "points" || a.stop === "points" ? `
         ${a.target === "points" ? `<label>Target (chart pts)${num("targetPts", a.targetPts)}</label>` : "<span></span>"}
         ${a.stop === "points" ? `<label>Stop (chart pts)${num("stopPts", a.stopPts)}</label>` : "<span></span>"}` : ""}
-      <label>Opposite imbalance${pick("opposite", OPPOSITE, a.opposite)}</label>
       <label>Lots${num("lots", a.lots)}</label>
     </div>
     ${sw('data-auto="trendOnly"', a.trendOnly, "Only trade with the trend")}
@@ -251,10 +253,10 @@ function autoStatus() {
     lines.push(`Trend: ${s.trend > 0 ? "up" : s.trend < 0 ? "down" : "none yet"}`)
     const show = (dir: 1 | -1) => {
       const p = planLevels(s.quote.c, dir, s, a)
-      return typeof p === "string" ? p : `${dir > 0 ? "Buy" : "Sell"} now: target ${p.target == null ? "none" : fmtInr(p.target)}, stop ${p.sl == null ? "none" : fmtInr(p.sl)}`
+      return typeof p === "string" ? `${dir > 0 ? "Buy" : "Sell"}: ${p}` : `${dir > 0 ? "Buy" : "Sell"} after this candle: target ${p.target == null ? "none" : fmtInr(p.target)}, stop ${p.sl == null ? "none" : fmtInr(p.sl)}`
     }
     const both = [show(1), show(-1)]
-    lines.push(...(autoPosition(st, s.quote.symbol) ? ["In a trade."] : both[0] === both[1] ? [both[0]] : both))
+    lines.push(...(autoPosition(st, s.quote.symbol) ? ["In a trade."] : both))
   }
   if (autoNote) lines.push(`Last: ${autoNote}`)
   return lines.map(esc).join("<br>")
@@ -460,7 +462,7 @@ panel.addEventListener("change", async (e) => {
       const want = (el as HTMLInputElement).checked
       if (want && !active) { say("No price yet: open a chart"); render(); return }
       autoNote = ""
-      if (want) Object.assign(a, { on: true, owner: TAB, symbol: active!.symbol, res: active!.res, seen: 0, acted: 0 })
+      if (want) Object.assign(a, { on: true, owner: TAB, symbol: active!.symbol, res: active!.res, seen: 0, acted: 0, used: [] })
       else a.on = false
     } else if (d.auto === "trendOnly") a.trendOnly = (el as HTMLInputElement).checked
     else if (d.auto === "lots" || d.auto === "targetPts" || d.auto === "stopPts") {

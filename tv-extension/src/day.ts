@@ -4,7 +4,7 @@
  * writes to the paper trading account.
  */
 import { DAY_DEFAULTS, DAY_KEY, type DayMessage, type DayPrefs } from "./paper/day"
-import { fmtInr, normalise, PAPER_KEY, signedPts, tradePoints } from "./paper/model"
+import { fmtInr, normalise, PAPER_KEY, signedPts, tradePoints, upgradeRules } from "./paper/model"
 import { DEFAULTS, STORAGE_KEY, type Settings } from "./settings"
 
 const HOST_ID = "nselab-day-host"
@@ -88,10 +88,12 @@ function rulesHtml() {
   const check = (k: keyof DayPrefs, l: string) => `<label class="check"><input type="checkbox" data-k="${k}"${prefs[k] ? " checked" : ""}>${l}</label>`
   const lv = `${settings.step} level`, bd = `${settings.bandPts} band`
   return `<div class="grid">
+    <label>Enter${pick("where", [["levels", `Only at a ${lv}`], ["all", "Every zone"]])}</label>
+    <label>Opposite imbalance${pick("opposite", [["exit", "Exit"], ["reverse", "Exit and reverse"], ["ignore", "Keep the trade"]])}</label>
     <label>Target${pick("target", [["auto", "Auto (by trend)"], ["level", `Next ${lv}`], ["band", `Next level's ${bd}`], ["points", "Points"], ["none", "None"]])}</label>
-    <label>Stop loss${pick("stop", [["auto", "Auto (by trend)"], ["level", `Last ${lv}`], ["band", `Behind its ${bd}`], ["points", "Points"]])}</label>
+    <label>Stop loss${pick("stop", [["candle", "Signal candle low / high"], ["auto", "Auto (by trend)"], ["level", `Last ${lv}`], ["band", `Behind its ${bd}`], ["points", "Points"]])}</label>
     ${prefs.target === "points" ? `<label>Target (chart pts)${num("targetPts")}</label>` : ""}${prefs.stop === "points" ? `<label>Stop (chart pts)${num("stopPts")}</label>` : ""}
-    <label>Opposite imbalance${pick("opposite", [["exit", "Exit"], ["reverse", "Exit and reverse"], ["ignore", "Keep the trade"]])}</label><label>Lots${num("lots")}</label></div>
+    <label>Lots${num("lots")}</label></div>
     <div style="display:grid;gap:6px;margin-top:8px">${check("trendOnly", "Only trade with the trend")}${check("lines", "Show on the chart")}</div>`
 }
 
@@ -145,7 +147,7 @@ window.addEventListener("resize", render, { signal: stop.signal })
 
 function take(v: Record<string, unknown>) {
   if (STORAGE_KEY in v) settings = { ...DEFAULTS, ...((v[STORAGE_KEY] as object) ?? {}) }
-  if (DAY_KEY in v) prefs = { ...DAY_DEFAULTS, ...((v[DAY_KEY] as object) ?? {}) }
+  if (DAY_KEY in v) prefs = { ...DAY_DEFAULTS, ...upgradeRules(v[DAY_KEY] as DayPrefs | undefined) }
   if (PAPER_KEY in v) {
     const { premium, delta, lotSizes, squareOff } = normalise(v[PAPER_KEY]).prefs
     model = { premium, delta, lotSizes, squareOff }

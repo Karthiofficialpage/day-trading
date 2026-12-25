@@ -6,13 +6,13 @@
 import type { Verdict } from "../footprint/model.ts"
 import { autoStep, type Dir, type Lines } from "./auto.ts"
 import { tradeLines, type TradeLine } from "./lines.ts"
-import { fresh, mtm, onQuote, pricePoints, round2, tradePoints, type AutoPrefs, type Prefs, type Quote, type Trade } from "./model.ts"
+import { fmtTime, fresh, mtm, onQuote, pricePoints, resSeconds, round2, tradePoints, type AutoPrefs, type Prefs, type Quote, type Trade } from "./model.ts"
 
 export const DAY_KEY = "nselab-day"
-export type DayRules = Pick<AutoPrefs, "lots" | "target" | "targetPts" | "stop" | "stopPts" | "opposite" | "trendOnly">
+export type DayRules = Pick<AutoPrefs, "lots" | "where" | "target" | "targetPts" | "stop" | "stopPts" | "opposite" | "trendOnly">
 export type DayPrefs = DayRules & { lines: boolean; x: number; y: number; min: boolean }
 export const DAY_DEFAULTS: DayPrefs = {
-  lots: 1, target: "auto", targetPts: 50, stop: "auto", stopPts: 15, opposite: "exit", trendOnly: false, lines: true, x: 350, y: 120, min: false,
+  lots: 1, where: "levels", target: "auto", targetPts: 50, stop: "candle", stopPts: 15, opposite: "exit", trendOnly: false, lines: true, x: 350, y: 120, min: false,
 }
 /** How options are modelled and lots are sized: the paper account's settings, read only. */
 export type Model = Pick<Prefs, "premium" | "delta" | "lotSizes" | "squareOff">
@@ -38,14 +38,17 @@ export function simulateDay(base: Quote, candles: DayCandle[], lines: Lines | nu
   const st = fresh(1e12)
   Object.assign(st.prefs, model, { lines: true })
   const first = candles[0]?.t ?? 0
-  Object.assign(st.prefs.auto, rules, { on: true, symbol: base.symbol, res: base.res, seen: first - 1, acted: first - 1 })
+  Object.assign(st.prefs.auto, rules, { on: true, symbol: base.symbol, res: base.res, seen: first - 1, acted: first - 1, used: [] })
   const skipped: string[] = []
+  const nse = (base.tz || "Asia/Kolkata") === "Asia/Kolkata", res = resSeconds(base.res)
   const past = Infinity     // every candle here is closed: times are the candles' own, never the clock
   for (const [i, k] of candles.entries()) {
     const quote: Quote = { ...base, t: k.t, o: k.o, h: k.h, l: k.l, c: k.c }
     onQuote(st, quote, past)
     if (!k.verdict) continue
-    const s = autoStep(st, { state: "ok", quote, candle: { t: k.t, prevT: candles[i - 1]?.t ?? null, verdict: k.verdict }, lines, doji, trend: k.trend }, past)
+    // the starting line is known once the 09:16 candle has closed: nothing before 09:17 may use it
+    const known = nse && fmtTime(k.t + res, base.tz || "Asia/Kolkata").slice(11, 16) < "09:17" ? null : lines
+    const s = autoStep(st, { state: "ok", quote, candle: { ...k, prevT: candles[i - 1]?.t ?? null, verdict: k.verdict }, lines: known, doji, trend: k.trend }, past)
     if (s.note && !s.opened && !s.closed.length) skipped.push(s.note)
   }
   const p = st.positions[0]
