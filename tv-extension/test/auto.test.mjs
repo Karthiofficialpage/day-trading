@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { autoStep, blocker, planLevels, standingZones } from "../src/paper/auto.ts"
+import { autoStep, planLevels, standingZones, zoneAhead } from "../src/paper/auto.ts"
 import { simulateDay } from "../src/paper/day.ts"
 import { tradesCsv } from "../src/paper/csv.ts"
 import { tradeLines } from "../src/paper/lines.ts"
@@ -125,7 +125,7 @@ test("points reach the stats, the CSV and the chart lines; older accounts still 
   assert.equal(normalise(old).prefs.lines, true)
 })
 
-const DAY_RULES = { lots: 1, where: "all", block: true, blockPts: 50, retest: false, target: "auto", targetPts: 50, stop: "auto", stopPts: 15, opposite: "exit", trendOnly: false }
+const DAY_RULES = { lots: 1, where: "all", toZone: true, minRoom: 10, retest: false, target: "auto", targetPts: 50, stop: "auto", stopPts: 15, opposite: "exit", trendOnly: false }
 const candle = (i, c, verdict = "none", x = {}) => ({ t: T0 + i * 300, o: open(verdict, c), h: Math.max(open(verdict, c), c), l: Math.min(open(verdict, c), c), c, verdict, stacks: [], trend: 0, ...x })
 test("day results: a whole old day at once, first candle included, same as stepping through it", () => {
   const cs = [candle(0, 26020, "buy", { trend: 1 }), candle(1, 26030), candle(2, 26040, "sell"), candle(3, 26030, "sell"), candle(4, 26020, "none", { h: 26060 }), candle(5, 26020, "buy")]
@@ -202,24 +202,48 @@ test("zones stand until a close goes through them, and are left once price is cl
   const s = standingZones([k(1, 100, 120, 118, [Z(true, 105, 110)]), k(2, 108, 120, 115), k(3, 111, 120, 115), k(4, 100, 116, 105), k(5, 100, 106, 104)])
   assert.deepEqual(s.map((zs) => zs.map((z) => z.left)), [[false], [false], [true], [true], []])
 })
-test("an opposite zone within reach of the target blocks the entry until it is closed out", () => {
-  const on = { block: true, blockPts: 50 }
-  const wall = (price, dir, target, zones, a = on) => blocker(price, dir, target, zones, a)?.bottom
-  const sell = [standing(false, 26030, 26036)]
-  assert.equal(wall(26008, 1, 26050, sell), 26030)
-  assert.equal(wall(26008, 1, 26013, sell), undefined)                        // 22 away: past the 20 it always looks
-  assert.equal(wall(26012, 1, 26015, sell), 26030)                            // 18 away: inside it
-  assert.equal(wall(25970, 1, null, sell), undefined)                         // 60 away
-  assert.equal(wall(26033, 1, 26050, sell), 26030)                            // price is inside it
-  assert.equal(wall(26040, 1, 26050, sell), undefined)                        // behind the trade
-  assert.equal(wall(26008, 1, 26050, sell, { ...on, block: false }), undefined)
-  assert.equal(wall(26040, -1, 26000, [standing(true, 26010, 26015)]), 26010)
-  const st = account({ ...AT, target: "auto" })
+test("the nearest unbroken opposite zone ahead, and the room before it", () => {
+  const at = (price, dir, ...zones) => { const z = zoneAhead(price, dir, zones); return z && [z.edge, z.room] }
+  const sell = standing(false, 26030, 26036), buy = standing(true, 26010, 26015)
+  assert.deepEqual(at(26008, 1, standing(false, 26060, 26066), sell, buy), [26030, 22])
+  assert.deepEqual(at(26040, -1, sell, buy), [26015, 25])
+  assert.deepEqual(at(26033, 1, sell), [26030, -3])         // price is inside it
+  assert.equal(at(26040, 1, sell), null)                    // behind the trade
+})
+test("an opposite zone ahead becomes the target, both ways, unless it is too close", () => {
+  const buy = (zones, a = {}, c = 26008) => {
+    const st = account({ ...AT, target: "level", ...a })
+    step(st, 0, "none")
+    const [r] = run(st, sig(T0 + 300, "buy", c, { k: { o: 25997, h: c + 1, l: 25994 }, zones }))
+    return r.opened ? st.positions[0].target : r.note
+  }
+  const sell = standing(false, 26030, 26036)
+  assert.equal(buy([sell]), 26030)
+  assert.equal(buy([sell], { target: "none" }), 26030)
+  assert.equal(buy([standing(false, 26060, 26066)]), 26050)                  // past the target: nothing changes
+  assert.equal(buy([sell], {}, 26020), 26030)                                // exactly 10 away
+  assert.match(buy([sell], {}, 26021), /sell zone 26030–26036 is too close \(9 pts\)/)
+  assert.equal(buy([sell], { minRoom: 5 }, 26021), 26030)
+  assert.match(buy([sell], {}, 26032), /price is in it/)
+  assert.equal(buy([sell], { toZone: false }, 26021), 26050)
+  const st = account({ ...AT, target: "level" })
   step(st, 0, "none")
-  const k = { o: 25997, h: 26009, l: 25994 }
-  const [no] = run(st, sig(T0 + 300, "buy", 26008, { k, zones: sell }))
-  assert.match(no.note, /sell zone 26030–26036 is in the way/)
-  assert.equal(run(st, sig(T0 + 600, "buy", 26008, { k }))[0].opened, true, "the level was not used up by the blocked one")
+  run(st, sig(T0 + 300, "sell", 26045, { k: { o: 26052, h: 26056, l: 26044 }, zones: [standing(true, 26015, 26022)] }))
+  assert.deepEqual([st.positions[0].label, st.positions[0].target], ["NIFTY 26050 PE", 26022])
+})
+test("up to the sell zone, back down to the buy zone, and up again", () => {
+  const zones = [standing(true, 26000, 26005, { left: true }), standing(false, 26040, 26046, { left: true })]
+  const st = account({ ...AT, target: "level" })
+  step(st, 0, "none")
+  const go = (i, c, k) => run(st, sig(T0 + i * 300, "none", c, { k, zones, q: k }))[0]
+  assert.equal(go(1, 26010, { o: 26006, h: 26011, l: 26003 }).opened, true)
+  assert.equal(st.positions[0].target, 26040)
+  assert.equal(go(2, 26036, { o: 26037, h: 26042, l: 26034 }).opened, true, "target hit, and the same candle turned down from the sell zone")
+  assert.deepEqual([st.trades[0].reason, st.trades[0].points], ["Target", 30])
+  assert.deepEqual([st.positions[0].label, st.positions[0].target], ["NIFTY 26050 PE", 26005])
+  go(3, 26012, { o: 26036, h: 26037, l: 26004 })
+  assert.deepEqual([st.trades[1].reason, st.trades[1].points], ["Target", 31])
+  assert.equal(go(4, 26010, { o: 26006, h: 26011, l: 26003 }).opened, false, "one retest entry per zone")
 })
 test("a retest gives one entry per zone, and zones on top of each other count as one", () => {
   const zones = [standing(true, 26015, 26020, { left: true }), standing(true, 26017, 26022, { left: true })]
@@ -237,7 +261,7 @@ test("a retest gives one entry per zone, and zones on top of each other count as
   const other = (a, x) => { const s = account({ ...AT, ...a }); step(s, 0, "none"); return go(s, 1, back, x).opened }
   assert.equal(other({ retest: false }), false)
   assert.equal(other({}, { zones: [standing(true, 26015, 26020)] }), false)      // price never left it
-  assert.equal(other({}, { zones: [...zones, standing(false, 26035, 26040)] }), false)   // blocked
+  assert.equal(other({}, { zones: [...zones, standing(false, 26035, 26040)] }), false)   // 9 points: too close
 })
 test("a sell zone retest buys the PE", () => {
   const st = account(AT)

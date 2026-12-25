@@ -102,7 +102,7 @@ function rulesHtml() {
     <label>Stop loss${pick("stop", [["candle", "Signal candle low / high"], ["auto", "Auto (by trend)"], ["level", `Last ${lv}`], ["band", `Behind its ${bd}`], ["points", "Points"]])}</label>
     ${prefs.target === "points" ? `<label>Target (chart pts)${num("targetPts")}</label>` : ""}${prefs.stop === "points" ? `<label>Stop (chart pts)${num("stopPts")}</label>` : ""}
     <label>Lots${num("lots")}</label></div>
-    <div style="display:grid;gap:6px;margin-top:8px">${check("block", "Skip if an opposite zone is in the way")}${prefs.block ? `<label>Look ahead for zones, at most (chart pts)${num("blockPts")}</label>` : ""}${check("retest", "Enter on a retest of a zone (once each)")}${check("trendOnly", "Only trade with the trend")}${check("lines", "Show on the chart")}</div>`
+    <div style="display:grid;gap:6px;margin-top:8px">${check("toZone", "Target an opposite zone if it comes first")}${prefs.toZone ? `<label>Skip if that zone is closer than (chart pts)${num("minRoom")}</label>` : ""}${check("retest", "Enter on a retest of a zone (once each)")}${check("trendOnly", "Only trade with the trend")}${check("lines", "Show on the chart")}</div>`
 }
 
 let shown = "", shownRules = "", shownGuide = ""
