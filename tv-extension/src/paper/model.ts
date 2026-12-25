@@ -41,6 +41,7 @@ export type Position = {
   last: number          // latest contract price
   lastUnder: number     // latest chart price
   setup: string
+  auto?: boolean        // opened by the imbalance auto trader (paper/auto.ts)
 }
 
 export type Trade = {
@@ -68,12 +69,27 @@ export type Trade = {
   mistake: string
   tags: string
   note: string
+  auto?: boolean
 }
 
 export type Fill = { id: string; at: string; date: string; label: string; side: "BUY" | "SELL"; qty: number; price: number; charges: number; reason: string }
 export type LedgerRow = { id: string; at: string; kind: "reset" | "deposit" | "withdraw" | "trade"; amount: number; balance: number; note: string }
 
+export type AutoPrefs = {
+  on: boolean
+  owner: string              // the browser tab it runs in, so two tabs never take the same trade
+  symbol: string; res: string   // the chart it was switched on for
+  lots: number
+  target: "auto" | "level" | "band" | "points" | "none"; targetPts: number
+  stop: "auto" | "level" | "band" | "points"; stopPts: number
+  opposite: "exit" | "reverse" | "ignore"
+  trendOnly: boolean
+  seen: number; acted: number   // the last closed candle seen, and the last one acted on (UTC seconds)
+}
+
 export type Prefs = {
+  auto: AutoPrefs
+  lines: boolean             // entry, stop, target and exit drawn on the chart
   lotSizes: Record<string, number>
   premium: number            // modelled ATM premium at entry
   delta: number              // ... and how much it moves per index point
@@ -113,6 +129,8 @@ export function fresh(capital = DEFAULT_CAPITAL, prefs?: Prefs): PaperState {
     ledger: [{ id: "L1", at, kind: "reset", amount: capital, balance: capital, note: "Account opened" }],
     fills: [], positions: [], trades: [],
     prefs: prefs ?? {
+      auto: { on: false, owner: "", symbol: "", res: "", lots: 1, target: "auto", targetPts: 50, stop: "auto", stopPts: 15, opposite: "exit", trendOnly: false, seen: 0, acted: 0 },
+      lines: true,
       lotSizes: {}, premium: 100, delta: 0.5, shortMarginPerLot: 120000, futMarginPct: 12,
       squareOff: true, autoCsv: false, x: null, y: null, min: false, tab: "trade",
     },
@@ -123,7 +141,7 @@ export function normalise(v: unknown): PaperState {
   const s = v as PaperState | undefined
   if (!s || s.v !== 1) return fresh()
   const f = fresh()
-  return { ...f, ...s, prefs: { ...f.prefs, ...(s.prefs ?? {}) } }
+  return { ...f, ...s, prefs: { ...f.prefs, ...(s.prefs ?? {}), auto: { ...f.prefs.auto, ...(s.prefs?.auto ?? {}) } } }
 }
 
 // ---------- charges (engine/nselab/broker/charges.py, conf/charges.yaml) ----------
@@ -215,8 +233,7 @@ export function resSeconds(res: string) {
 }
 
 /** The time of a quote: now when the chart is live, the candle's time in bar replay or on old data. */
-export function quoteTime(q: Quote) {
-  const now = Date.now() / 1000
+export function quoteTime(q: Quote, now = Date.now() / 1000) {
   const live = now - q.t < resSeconds(q.res) + 120
   return fmtTime(live ? now : q.t, q.tz || "Asia/Kolkata")
 }
@@ -238,6 +255,14 @@ export const segmentOf = (p: Position): Segment => (p.contract.kind === "model" 
 export function mtm(p: Position) {
   return round2((p.side === "BUY" ? 1 : -1) * (p.last - p.entry) * p.qty)
 }
+
+/**
+ * Points earned in the contract's own price (exit − entry for a buy): what Zerodha's average price and LTP
+ * show. Before charges, and the same for any number of lots.
+ */
+export const pricePoints = (gross: number, qty: number) => (qty ? round2(gross / qty) : 0)
+export const tradePoints = (t: Trade) => pricePoints(t.gross, t.qty)
+export const signedPts = (x: number) => `${x > 0 ? "+" : x < 0 ? "−" : ""}${fmtInr(Math.abs(x))} pts`
 
 /** Money a position blocks, the way Kite shows it as "used margin". */
 export function margin(st: PaperState, p: Position) {
@@ -318,7 +343,7 @@ export function close(st: PaperState, posId: string, under: number, at: string, 
     direction: chartDir(p) > 0 ? "LONG" : "SHORT",
     lots: p.lots, qty: p.qty, entry: p.entry, exit, entryUnder: p.entryUnder, exitUnder: under,
     points: round2(chartDir(p) * (under - p.entryUnder)), gross, charges: allCharges, net, reason,
-    setup: p.setup, rating: 0, mistake: "", tags: "", note: "",
+    setup: p.setup, rating: 0, mistake: "", tags: "", note: "", auto: p.auto,
   }
   st.positions.splice(i, 1)
   st.trades.push(t)
@@ -396,13 +421,14 @@ export function stats(trades: Trade[]) {
   }
   const grossWin = sum(wins), grossLoss = -sum(losses)
   const group = (key: (t: Trade) => string) => {
-    const m = new Map<string, { key: string; trades: number; wins: number; net: number }>()
+    const m = new Map<string, { key: string; trades: number; wins: number; net: number; pts: number }>()
     for (const t of trades) {
       const k = key(t)
-      const g = m.get(k) ?? { key: k, trades: 0, wins: 0, net: 0 }
+      const g = m.get(k) ?? { key: k, trades: 0, wins: 0, net: 0, pts: 0 }
       g.trades++
       if (t.net > 0) g.wins++
       g.net = round2(g.net + t.net)
+      g.pts = round2(g.pts + tradePoints(t))
       m.set(k, g)
     }
     return [...m.values()]
@@ -412,6 +438,7 @@ export function stats(trades: Trade[]) {
     winRate: trades.length ? (wins.length / trades.length) * 100 : 0,
     net: sum(trades), charges: round2(trades.reduce((x, t) => x + t.charges, 0)),
     points: round2(trades.reduce((x, t) => x + t.points, 0)),
+    pricePoints: round2(trades.reduce((x, t) => x + tradePoints(t), 0)),
     avgWin: wins.length ? round2(grossWin / wins.length) : 0,
     avgLoss: losses.length ? round2(-grossLoss / losses.length) : 0,
     profitFactor: grossLoss > 0 ? grossWin / grossLoss : grossWin > 0 ? Infinity : 0,

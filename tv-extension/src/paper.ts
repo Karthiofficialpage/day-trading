@@ -3,11 +3,13 @@
  * account in chrome.storage.local and gets prices from the overlay (page world), which posts the last
  * candle of every chart on screen. Drawn inside a shadow root so TradingView's styles can't touch it.
  */
+import { autoPosition, autoStep, planLevels, type Signal } from "./paper/auto"
 import { fundsCsv, ordersCsv, tradesCsv } from "./paper/csv"
+import { tradeLines } from "./paper/lines"
 import {
   classify, close, contractPrice, fmtInr, fresh, funds, lotSizeFor, moveFunds, mtm, normalise, onQuote, open,
-  PAPER_KEY, quoteTime, round2, stats, strikeFor,
-  type Instrument, type PaperState, type Quote, type Trade,
+  PAPER_KEY, pricePoints, quoteTime, round2, signedPts, stats, strikeFor, tradePoints,
+  type AutoPrefs, type Instrument, type PaperState, type Quote, type Trade,
 } from "./paper/model"
 import { DEFAULTS, STORAGE_KEY, type Settings } from "./settings"
 
@@ -20,6 +22,7 @@ let stopped = false
 
 let st: PaperState = fresh()
 let loaded = false
+let settings: Settings = DEFAULTS
 let visible = DEFAULTS.paper
 const quotes = new Map<string, Quote>()
 let active: Quote | null = null
@@ -27,6 +30,18 @@ let journalFilter: "today" | "all" = "today"
 let openTrade: string | null = null
 let toast = ""
 let toastTimer = 0
+let signal: { s: Signal; at: number } | null = null   // the newest signal of the chart in front, or of the auto trader's chart
+let autoNote = ""
+
+/** This browser tab, across reloads: the auto trader runs only in the tab it was switched on in. */
+const TAB = (() => {
+  const k = "nselab-tab"
+  try {
+    const v = sessionStorage.getItem(k) ?? Math.random().toString(36).slice(2)
+    sessionStorage.setItem(k, v)
+    return v
+  } catch { return Math.random().toString(36).slice(2) }
+})()
 
 // ---------- storage ----------
 let saving = 0
@@ -80,14 +95,29 @@ const mount = () => { if (!host.isConnected) (document.body ?? document.document
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
 const inr = (x: number, dp = 2) => `${x < 0 ? "−" : ""}₹${fmtInr(Math.abs(x), dp)}`
 const pnl = (x: number, dp = 2) => `<span class="${x > 0 ? "up" : x < 0 ? "down" : ""}">${x > 0 ? "+" : ""}${inr(x, dp)}</span>`
+const pts = (x: number) => `<span class="pts ${x > 0 ? "up" : x < 0 ? "down" : ""}">${signedPts(x)}</span>`
+/** Points of the open positions, and of the day so far (closed today + open), in the contract's own price. */
+const openPts = () => round2(st.positions.reduce((a, p) => a + pricePoints(mtm(p), p.qty), 0))
+const dayPts = () => round2(st.trades.filter((t) => t.date === today()).reduce((a, t) => a + tradePoints(t), 0) + openPts())
 const today = () => (active ? quoteTime(active) : new Date().toISOString()).slice(0, 10)
 
 function inst(): Instrument | null {
   return active ? classify(active) : null
 }
 
+let linesSent = ""
+/** Hands the trades to the overlay, which draws them on the chart. */
+function sendLines(force = false) {
+  if (!loaded || !alive()) return
+  const trades = tradeLines(st), sig = JSON.stringify(trades)
+  if (!force && sig === linesSent) return
+  linesSent = sig
+  window.postMessage({ source: "nselab-ext", trades }, "*")
+}
+
 function render() {
   mount()
+  sendLines()
   host.style.display = visible ? "" : "none"
   panel.classList.toggle("dark", document.documentElement.classList.contains("theme-dark"))
   const p = st.prefs
@@ -100,8 +130,8 @@ function render() {
   const f = funds(st)
   if (p.min) {
     panel.className = `panel min${panel.classList.contains("dark") ? " dark" : ""}`
-    panel.innerHTML = `<header data-drag><b>Paper</b><span data-live="day">${pnl(round2(dayNet + f.mtm), 0)}</span>
-      <span class="muted">${st.positions.length ? `${st.positions.length} open` : ""}</span>
+    panel.innerHTML = `<header data-drag><b>Paper</b><span data-live="day">${pnl(round2(dayNet + f.mtm), 0)}</span><span data-live="daypts">${pts(dayPts())}</span>
+      <span class="muted">${st.prefs.auto.on && st.prefs.auto.owner === TAB ? "Auto · " : ""}${st.positions.length ? `${st.positions.length} open` : ""}</span>
       <button class="icon" data-act="max" title="Open">▢</button></header>`
     return
   }
@@ -113,8 +143,8 @@ function render() {
       <button class="icon" data-act="min" title="Minimise">–</button></header>
     <div class="strip">
       <div><label>Available</label><span data-live="avail">${inr(f.available, 0)}</span></div>
-      <div><label>Open P&amp;L</label><span data-live="mtm">${pnl(f.mtm, 0)}</span></div>
-      <div><label>Today</label><span data-live="day">${pnl(round2(dayNet + f.mtm), 0)}</span></div>
+      <div><label>Open P&amp;L</label><span data-live="mtm">${pnl(f.mtm, 0)}</span><span data-live="mtmpts">${pts(openPts())}</span></div>
+      <div><label>Today</label><span data-live="day">${pnl(round2(dayNet + f.mtm), 0)}</span><span data-live="daypts">${pts(dayPts())}</span></div>
     </div>
     <nav>${tabs}</nav>
     <div class="body">${p.tab === "trade" ? tradeTab() : p.tab === "journal" ? journalTab() : p.tab === "stats" ? statsTab() : fundsTab()}</div>
@@ -164,16 +194,77 @@ function tradeTab() {
       <div class="row2">${buttons}</div>
       <div class="muted small">Stop and target are chart points from the entry price${i?.kind === "index" ? " (index points)" : ""}.</div>
     </section>
+    ${autoCard()}
     <h3>Positions <span class="muted">${st.positions.length || ""}</span></h3>
     ${st.positions.length ? st.positions.map(positionRow).join("") : `<div class="empty">No open positions.</div>`}
     ${todaysTrades()}`
+}
+
+const TARGETS: [AutoPrefs["target"], string][] = [["auto", "Auto (by trend)"], ["level", "Next 50 level"], ["band", "Next level's 15 band"], ["points", "Points"], ["none", "None"]]
+const STOPS: [AutoPrefs["stop"], string][] = [["auto", "Auto (by trend)"], ["level", "Last 50 level"], ["band", "Behind its 15 band"], ["points", "Points"]]
+const OPPOSITE: [AutoPrefs["opposite"], string][] = [["exit", "Exit"], ["reverse", "Exit and reverse"], ["ignore", "Keep the trade"]]
+const named = (label: string) => label.replace("50 level", `${settings.step} level`).replace("15 band", `${settings.bandPts} band`)
+
+function autoCard() {
+  const a = st.prefs.auto
+  const on = a.on && a.owner === TAB
+  const pick = (k: string, opts: [string, string][], v: string) =>
+    `<select data-auto="${k}">${opts.map(([o, l]) => `<option value="${o}"${o === v ? " selected" : ""}>${named(l)}</option>`).join("")}</select>`
+  const num = (k: string, v: number) => `<input type="number" min="1" step="${k === "lots" ? 1 : "any"}" data-auto="${k}" value="${v}">`
+  const sw = (attr: string, v: boolean, label: string) => `<div class="line"><span>${label}</span><span class="grow"></span><span class="switch"><input type="checkbox" ${attr}${v ? " checked" : ""}></span></div>`
+  return `<h3>Auto trade</h3><section class="card">
+    ${sw('data-auto="on"', on, "<b>Trade footprint imbalances</b>")}
+    <div class="muted small" data-live="auto">${autoStatus()}</div>
+    <div class="grid">
+      <label>Target${pick("target", TARGETS, a.target)}</label>
+      <label>Stop loss${pick("stop", STOPS, a.stop)}</label>
+      ${a.target === "points" || a.stop === "points" ? `
+        ${a.target === "points" ? `<label>Target (chart pts)${num("targetPts", a.targetPts)}</label>` : "<span></span>"}
+        ${a.stop === "points" ? `<label>Stop (chart pts)${num("stopPts", a.stopPts)}</label>` : "<span></span>"}` : ""}
+      <label>Opposite imbalance${pick("opposite", OPPOSITE, a.opposite)}</label>
+      <label>Lots${num("lots", a.lots)}</label>
+    </div>
+    ${sw('data-auto="trendOnly"', a.trendOnly, "Only trade with the trend")}
+    ${sw('data-pref="lines"', st.prefs.lines, "Trade lines on the chart")}
+  </section>`
+}
+
+const FEED: Record<Exclude<Signal["state"], "ok">, string> = {
+  off: "Switch on imbalances in the extension's popup.",
+  "need-footprint": "Set the chart type to Volume footprint.",
+  loading: "Waiting for TradingView's footprint…",
+  intraday: "Use an intraday timeframe.",
+  "other-day": "Scroll back to the newest candle: signals wait while an older day is on screen.",
+}
+const chartName = (symbol: string, res: string) => `${symbol.replace(/^.*:/, "")} ${/^\d+$/.test(res) ? `${res}m` : res}`
+
+function autoStatus() {
+  const a = st.prefs.auto
+  const on = a.on && a.owner === TAB
+  const s = signal && Date.now() - signal.at < 6000 ? signal.s : null
+  const lines: string[] = []
+  if (a.on && !on) lines.push(`Running in another tab (${chartName(a.symbol, a.res)}). Switch on to run it here instead.`)
+  if (on) lines.push(`On for ${chartName(a.symbol, a.res)}, this tab only.`)
+  if (!s) lines.push(on ? `No signal from ${chartName(a.symbol, a.res)}: keep that chart open.` : "Waiting for the chart…")
+  else if (s.state !== "ok") lines.push(FEED[s.state])
+  else {
+    lines.push(`Trend: ${s.trend > 0 ? "up" : s.trend < 0 ? "down" : "none yet"}`)
+    const show = (dir: 1 | -1) => {
+      const p = planLevels(s.quote.c, dir, s, a)
+      return typeof p === "string" ? p : `${dir > 0 ? "Buy" : "Sell"} now: target ${p.target == null ? "none" : fmtInr(p.target)}, stop ${p.sl == null ? "none" : fmtInr(p.sl)}`
+    }
+    const both = [show(1), show(-1)]
+    lines.push(...(autoPosition(st, s.quote.symbol) ? ["In a trade."] : both[0] === both[1] ? [both[0]] : both))
+  }
+  if (autoNote) lines.push(`Last: ${autoNote}`)
+  return lines.map(esc).join("<br>")
 }
 
 function positionRow(p: PaperState["positions"][number]) {
   const m = mtm(p)
   return `<section class="card pos" data-pos="${p.id}">
     <div class="line"><b>${esc(p.label)}</b><span class="badge ${p.side === "BUY" ? "b" : "s"}">${p.side} ${p.qty}</span>
-      <span class="grow"></span><span data-live="pnl-${p.id}">${pnl(m)}</span></div>
+      <span class="grow"></span><span data-live="pts-${p.id}">${pts(pricePoints(m, p.qty))}</span><span data-live="pnl-${p.id}">${pnl(m)}</span></div>
     <div class="line muted small">Avg ${fmtInr(p.entry)} · LTP <span data-live="ltp-${p.id}">${fmtInr(p.last)}</span>
       · chart <span data-live="under-${p.id}">${fmtInr(p.lastUnder)}</span> · ${p.openedAt.slice(11, 16)}</div>
     <div class="line">
@@ -187,7 +278,7 @@ function todaysTrades() {
   const ts = st.trades.filter((t) => t.date === today()).slice().reverse()
   if (!ts.length) return ""
   return `<h3>Closed today <span class="muted">${ts.length}</span></h3>
-    ${ts.map((t) => `<div class="mini"><span>${t.exitAt.slice(11, 16)}</span><span class="grow">${esc(t.label)} · ${esc(t.reason)}</span>${pnl(t.net)}</div>`).join("")}`
+    ${ts.map((t) => `<div class="mini"><span>${t.exitAt.slice(11, 16)}</span><span class="grow">${esc(t.label)} · ${esc(t.reason)}</span>${pts(tradePoints(t))}${pnl(t.net)}</div>`).join("")}`
 }
 
 // ---------- journal tab ----------
@@ -207,9 +298,9 @@ function journalCard(t: Trade) {
   const stars = [1, 2, 3, 4, 5].map((n) => `<button class="star${n <= t.rating ? " on" : ""}" data-star="${n}">★</button>`).join("")
   return `<section class="card" data-trade="${t.id}">
     <div class="line clickable" data-toggle="${t.id}"><b>${esc(t.label)}</b>
-      <span class="badge ${t.direction === "LONG" ? "b" : "s"}">${t.direction}</span><span class="grow"></span>${pnl(t.net)}</div>
+      <span class="badge ${t.direction === "LONG" ? "b" : "s"}">${t.direction}</span><span class="grow"></span>${pts(tradePoints(t))}${pnl(t.net)}</div>
     <div class="line muted small">${t.date} · ${t.entryAt.slice(11, 16)}→${t.exitAt.slice(11, 16)} · ${fmtInr(t.entry)}→${fmtInr(t.exit)}
-      · ${t.points > 0 ? "+" : ""}${fmtInr(t.points)} pts · ${esc(t.reason)}${t.setup ? ` · ${esc(t.setup)}` : ""}</div>
+      · chart ${signedPts(t.points)} · ${esc(t.reason)}${t.setup ? ` · ${esc(t.setup)}` : ""}</div>
     ${openCard ? `
       <div class="grid">
         <label>Setup<input list="nselab-setups-j" data-j="setup" value="${esc(t.setup)}"></label>
@@ -230,17 +321,20 @@ function statsTab() {
   const f = funds(st)
   const box = (l: string, v: string) => `<div class="stat"><label>${l}</label><span>${v}</span></div>`
   const pf = s.profitFactor === Infinity ? "∞" : s.profitFactor.toFixed(2)
-  const tbl = (title: string, rows: { key: string; trades: number; wins: number; net: number }[], n = 12) => rows.length ? `
-    <h3>${title}</h3><table><tr><th></th><th>Trades</th><th>Win %</th><th>Net</th></tr>
-    ${rows.slice(0, n).map((r) => `<tr><td>${esc(r.key)}</td><td>${r.trades}</td><td>${Math.round((r.wins / r.trades) * 100)}%</td><td>${pnl(r.net, 0)}</td></tr>`).join("")}</table>` : ""
+  const tbl = (title: string, rows: { key: string; trades: number; wins: number; net: number; pts: number }[], n = 12) => rows.length ? `
+    <h3>${title}</h3><table><tr><th></th><th>Trades</th><th>Win %</th><th>Points</th><th>Net</th></tr>
+    ${rows.slice(0, n).map((r) => `<tr><td>${esc(r.key)}</td><td>${r.trades}</td><td>${Math.round((r.wins / r.trades) * 100)}%</td><td>${pnlPts(r.pts)}</td><td>${pnl(r.net, 0)}</td></tr>`).join("")}</table>` : ""
+  const pnlPts = (x: number) => pts(x).replace(" pts<", "<")
   return `<div class="stats">
       ${box("Net P&amp;L", pnl(s.net, 0))}${box("Equity", inr(f.cash + f.mtm, 0))}
+      ${box("Points", pts(s.pricePoints))}${box("Chart points", pts(s.points))}
       ${box("Trades", String(s.trades))}${box("Win rate", `${s.winRate.toFixed(0)}%`)}
       ${box("Avg win", pnl(s.avgWin, 0))}${box("Avg loss", pnl(s.avgLoss, 0))}
       ${box("Profit factor", pf)}${box("Max drawdown", pnl(s.maxDrawdown, 0))}
       ${box("Best", pnl(s.best, 0))}${box("Worst", pnl(s.worst, 0))}
-      ${box("Chart points", `${s.points > 0 ? "+" : ""}${fmtInr(s.points, 1)}`)}${box("Charges", inr(s.charges, 0))}
+      ${box("Charges", inr(s.charges, 0))}
     </div>
+    <div class="muted small">Points are the contract's own price (exit − entry), before charges: compare them with the average price and LTP in Zerodha. Chart points are the move on the chart. Neither is multiplied by lots.</div>
     ${tbl("By day", s.byDay, 15)}${tbl("By setup", s.bySetup)}${tbl("By mistake", s.byMistake)}`
 }
 
@@ -285,6 +379,16 @@ function fundsTab() {
 }
 
 // ---------- events ----------
+async function exitNow(id: string) {
+  const p = st.positions.find((x) => x.id === id)
+  if (!p) return
+  const q = quotes.get(p.contract.kind === "model" ? p.contract.underlying : p.contract.symbol)
+  const t = close(st, p.id, q ? q.c : p.lastUnder, q ? quoteTime(q) : p.openedAt, "Manual")
+  if (t) sayClosed(t, "Closed")
+  await commit(t ? [t] : [])
+}
+const sayClosed = (t: Trade, what = t.reason) => say(`${what}: ${t.label} ${signedPts(tradePoints(t))}, ${t.net >= 0 ? "+" : ""}${inr(t.net)}`)
+
 panel.addEventListener("click", async (e) => {
   const el = (e.target as HTMLElement).closest<HTMLElement>("button,[data-toggle]")
   if (!el || !alive()) return
@@ -307,13 +411,7 @@ panel.addEventListener("click", async (e) => {
     return
   }
   if (d.exit) {
-    const p = st.positions.find((x) => x.id === d.exit)
-    if (!p) return
-    const sym = p.contract.kind === "model" ? p.contract.underlying : p.contract.symbol
-    const q = quotes.get(sym)
-    const t = close(st, p.id, q ? q.c : p.lastUnder, q ? quoteTime(q) : p.openedAt, "Manual")
-    if (t) say(`Closed ${t.label}: ${t.net >= 0 ? "+" : ""}${inr(t.net)}`)
-    await commit(t ? [t] : [])
+    await exitNow(d.exit)
     return
   }
   if (d.star) {
@@ -356,6 +454,23 @@ panel.addEventListener("change", async (e) => {
   const el = e.target as HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement
   if (!alive()) return
   const d = el.dataset
+  if (d.auto) {
+    const a = st.prefs.auto
+    if (d.auto === "on") {
+      const want = (el as HTMLInputElement).checked
+      if (want && !active) { say("No price yet: open a chart"); render(); return }
+      autoNote = ""
+      if (want) Object.assign(a, { on: true, owner: TAB, symbol: active!.symbol, res: active!.res, seen: 0, acted: 0 })
+      else a.on = false
+    } else if (d.auto === "trendOnly") a.trendOnly = (el as HTMLInputElement).checked
+    else if (d.auto === "lots" || d.auto === "targetPts" || d.auto === "stopPts") {
+      const n = d.auto === "lots" ? Math.round(Number(el.value)) : Number(el.value)
+      if (!(n > 0)) { render(); return }
+      a[d.auto] = n
+    } else (a as unknown as Record<string, string>)[d.auto] = el.value
+    await commit()
+    return
+  }
   if (d.act === "lotsize") {
     const i = inst()
     const n = Math.round(Number(el.value))
@@ -367,6 +482,7 @@ panel.addEventListener("change", async (e) => {
     if (!p) return
     const v = el.value.trim() === "" ? null : Number(el.value)
     p[d.level as "sl" | "target"] = v != null && Number.isFinite(v) ? v : null
+    sendLines()
     await save()
     return
   }
@@ -437,8 +553,12 @@ for (const t of ["keydown", "keyup", "keypress"]) panel.addEventListener(t, (e) 
 // ---------- prices from the overlay ----------
 let lastLive = 0
 async function onMessage(e: MessageEvent) {
-  if (stopped || e.source !== window || e.data?.source !== "nselab-page" || !Array.isArray(e.data.quotes)) return
+  if (stopped || e.source !== window || e.data?.source !== "nselab-page") return
   if (!alive()) return stop()
+  if (e.data.want === "trades") return sendLines(true)
+  if (e.data.signal) return onSignal(e.data.signal as Signal)
+  if (e.data.paper) return onLine(e.data.paper)
+  if (!Array.isArray(e.data.quotes)) return
   const qs = e.data.quotes as Quote[]
   const prevActive = active ? `${active.symbol}|${classify(active).kind}` : ""
   for (const q of qs) {
@@ -451,7 +571,7 @@ async function onMessage(e: MessageEvent) {
   const closed: Trade[] = []
   for (const q of qs) closed.push(...onQuote(st, q))
   if (closed.length) {
-    for (const t of closed) say(`${t.reason}: ${t.label} ${t.net >= 0 ? "+" : ""}${inr(t.net)}`)
+    for (const t of closed) sayClosed(t)
     await commit(closed)
     return
   }
@@ -462,16 +582,49 @@ async function onMessage(e: MessageEvent) {
   if (st.positions.length && Date.now() - lastLive > 5000) { lastLive = Date.now(); save() }
 }
 
+async function onSignal(s: Signal) {
+  if (!loaded || !Number.isFinite(s.quote?.c)) return
+  const a = st.prefs.auto
+  const mine = a.on && a.owner === TAB
+  if (mine ? s.quote.symbol === a.symbol && s.quote.res === a.res : s.quote.active) signal = { s, at: Date.now() }
+  if (!mine) return
+  const done = autoStep(st, s)
+  if (done.note) autoNote = done.note
+  for (const t of done.closed) sayClosed(t)
+  if (done.opened) {
+    const p = st.positions[st.positions.length - 1]
+    say(`Auto: bought ${p.qty} ${p.label} at ${fmtInr(p.entry)}`.replace("bought", p.side === "BUY" ? "bought" : "sold"))
+  }
+  if (done.opened || done.closed.length) await commit(done.closed)
+  else if (done.changed) await save()
+}
+
+/** A stop or target dragged on the chart, or its Exit tag clicked. */
+async function onLine(m: { id?: string; level?: string; price?: number; exit?: string }) {
+  if (!loaded) return
+  if (m.exit) return exitNow(m.exit)
+  const p = st.positions.find((x) => x.id === m.id)
+  if (!p || (m.level !== "sl" && m.level !== "target") || !Number.isFinite(m.price)) return
+  p[m.level] = round2(m.price!)
+  say(`${m.level === "sl" ? "Stop" : "Target"} moved to ${fmtInr(m.price!)}`)
+  await commit()
+}
+
 function updateLive() {
+  sendLines()
   const set = (k: string, html: string) => root.querySelectorAll(`[data-live="${k}"]`).forEach((el) => { el.innerHTML = html })
   const f = funds(st)
   const dayNet = round2(st.trades.filter((t) => t.date === today()).reduce((a, t) => a + t.net, 0))
   set("avail", inr(f.available, 0))
   set("mtm", pnl(f.mtm, 0))
+  set("mtmpts", pts(openPts()))
+  set("daypts", pts(dayPts()))
+  set("auto", autoStatus())
   set("day", pnl(round2(dayNet + f.mtm), 0))
   if (active) set("ltp", fmtInr(active.c))
   for (const p of st.positions) {
     set(`pnl-${p.id}`, pnl(mtm(p)))
+    set(`pts-${p.id}`, pts(pricePoints(mtm(p), p.qty)))
     set(`ltp-${p.id}`, fmtInr(contractPrice(p, p.lastUnder)))
     set(`under-${p.id}`, fmtInr(p.lastUnder))
   }
@@ -479,7 +632,8 @@ function updateLive() {
 
 // ---------- start ----------
 function applySettings(s: Partial<Settings> | undefined) {
-  visible = { ...DEFAULTS, ...(s ?? {}) }.paper
+  settings = { ...DEFAULTS, ...(s ?? {}) }
+  visible = settings.paper
   render()
 }
 
@@ -495,6 +649,7 @@ const onStorage = (changes: Record<string, { newValue?: unknown }>, area: string
 
 function stop() {
   stopped = true
+  clearInterval(statusTimer)
   window.removeEventListener("message", onMessage)
   try { chrome.storage.onChanged.removeListener(onStorage) } catch {}
   host.remove()
@@ -502,6 +657,7 @@ function stop() {
 document.addEventListener("nselab-paper-stop", stop, { once: true })
 
 window.addEventListener("message", onMessage)
+const statusTimer = setInterval(() => { if (loaded && alive()) updateLive() }, 2000)
 chrome.storage.onChanged.addListener(onStorage)
 chrome.storage.local.get([PAPER_KEY, STORAGE_KEY]).then((v: Record<string, unknown>) => {
   st = normalise(v[PAPER_KEY])
@@ -533,6 +689,7 @@ function css() {
   .strip div, .stat { display: grid; gap: 1px; }
   .strip label, .stat label { font-size: 11px; color: var(--muted); }
   .strip span { font-weight: 600; font-variant-numeric: tabular-nums; }
+  .pts { font-size: 12px; font-weight: 500; white-space: nowrap; font-variant-numeric: tabular-nums; }
   nav { display: flex; gap: 2px; padding: 6px 8px; border-bottom: 1px solid var(--border); }
   .tab { flex: 1; border: 0; background: none; color: var(--muted); padding: 6px 0; border-radius: 8px; font: inherit; font-weight: 500; cursor: pointer; }
   .tab.on { background: var(--card); color: var(--fg); box-shadow: inset 0 0 0 1px var(--border); }

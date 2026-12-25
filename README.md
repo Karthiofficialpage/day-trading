@@ -54,6 +54,16 @@ After that, every start rebuilds it and the loaded extension picks up the new bu
 
 The ratio, stacked count, minimal volume and "Ignore zeros" are the ones in that chart's own settings, so set Row size to Manual there for steady rows. A movable panel shows the newest candle's rows, delta, CVD and the nearest zones; the extension's popup shows the same, switches each part on or off, and saves the day as CSV (Downloads › NSE Lab footprint). With several charts in one layout, a candle chart also shows the zones of a footprint chart with the same symbol and timeframe. Tests: `node --test 'tv-extension/test/*.test.mjs'`.
 
+**Auto trade on imbalances (paper money only).** In the paper trading panel, Trade tab, switch on "Trade footprint imbalances" with the Volume footprint chart in front. It stays on that symbol and timeframe, in that browser tab, until you switch it off.
+
+- **Entry:** a candle *closes* with a stacked buy zone (long) or sell zone (short). On an index or futures chart it buys the modelled ATM CE or PE; on an option's own chart it only buys. One auto trade at a time, none after 15:15.
+- **Opposite imbalance:** a closed candle with a zone on the other side exits the trade, exits and reverses, or is ignored.
+- **Automatic target and stop** use the opening lines and the trend (the day's last real move past a band). With the trend: target the next 50 level, stop behind the last level's ±15 band. Otherwise: target the near edge of the next level's band, stop at the last level. Each can instead be fixed to the level, the band or your own points.
+- **Trade lines:** entry, stop and target are drawn on the chart. Drag the stop or target tag to move it, click the entry tag to exit. Closed trades stay as a line from entry to exit with their points.
+- **Points** are the contract's own price (exit − entry) before charges, to compare with Zerodha's average price and LTP. On an index or futures chart the option price is modelled, so for a true comparison trade on the option's own chart.
+
+Keep the chart on the newest candle: signals wait while an older day is on screen.
+
 Two things work a little differently from the Strategy Lab:
 
 - **Opening lines** come from the 09:15 and 09:16 one-minute candles. Open each day once on the 1-minute chart; the extension remembers it and then shows the lines on every timeframe. (Checked against the engine for 4 Dec 2026: same starting line, and the same value area on the 1-minute chart.)
