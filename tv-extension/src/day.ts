@@ -3,8 +3,10 @@
  * (page world) works them out and draws them; this shows the list and keeps the panel's own rules. Nothing here
  * writes to the paper trading account.
  */
+import { RETEST } from "./paper/auto"
 import { DAY_DEFAULTS, DAY_KEY, type DayMessage, type DayPrefs } from "./paper/day"
-import { fmtInr, normalise, PAPER_KEY, signedPts, tradePoints, upgradeRules } from "./paper/model"
+import { guideHtml } from "./paper/guide"
+import { chartNameOf, fmtInr, normalise, PAPER_KEY, signedPts, tradePoints, upgradeRules, type Prefs, type Trade } from "./paper/model"
 import { DEFAULTS, STORAGE_KEY, type Settings } from "./settings"
 
 const HOST_ID = "nselab-day-host"
@@ -16,7 +18,7 @@ const alive = () => !stop.signal.aborted && !!chrome.runtime?.id
 
 let settings: Settings = { ...DEFAULTS }
 let prefs: DayPrefs = { ...DAY_DEFAULTS }
-let model = {}
+let model: Partial<Prefs> = {}
 let msg: DayMessage | null = null
 let loaded = false
 
@@ -48,7 +50,7 @@ root.innerHTML = `<style>
   select, input { width: 100%; padding: 5px 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg); color: var(--fg); font: inherit; }
   summary { cursor: pointer; }
 </style><div class="panel"><header><b>Day results</b><span class="muted" id="head"></span><button title="Minimise">–</button></header>
-<div class="body"><div class="muted">What auto trade would have done on the day on screen. Not part of paper trading.</div><div id="out"></div><div id="rules"></div></div></div>`
+<div class="body"><div class="muted">What auto trade would have done on the day on screen. Not part of paper trading.</div><div id="out"></div><div id="guide"></div><div id="rules"></div></div></div>`
 const panel = root.querySelector<HTMLDivElement>(".panel")!
 const out = root.querySelector<HTMLDivElement>("#out")!
 const rules = root.querySelector<HTMLDivElement>("#rules")!
@@ -70,14 +72,20 @@ function resultHtml() {
   if (msg.state !== "ok" || !msg.result) return `<div class="muted">${WAITING[msg.state === "ok" ? "loading" : msg.state]}</div>`
   const r = msg.result
   const n = r.trades.length
-  return `<div class="totals"><div><span class="muted">Points</span><b>${pts(r.points)}</b></div><div><span class="muted">After charges</span><b>${inr(r.net)}</b></div>
-      <div><span class="muted">Won</span><b>${r.wins} of ${n}</b></div></div>
-    <div class="muted">${n + (r.open ? 1 : 0)} trades, ${r.orders} orders (each buy and each sell counts as one)</div>
+  const name = chartNameOf(r.trades[0]?.label ?? r.open?.label ?? "Chart")
+  const level = (l: string, p: number | null | undefined, t: Trade) =>
+    p == null ? "" : `<div class="muted"><span>${l} ${fmtInr(p)}</span>${pts((t.direction === "LONG" ? 1 : -1) * (p - t.entryUnder))}</div>`
+  return `<div class="totals">${r.modelled ? `<div><span class="muted">${esc(name)}</span><b>${pts(r.moved)}</b></div>` : ""}<div><span class="muted">${r.modelled ? "Option" : "Points"}</span><b>${pts(r.points)}</b></div>
+      <div><span class="muted">After charges</span><b>${inr(r.net)}</b></div>${r.modelled ? "" : `<div><span class="muted">Won</span><b>${r.wins} of ${n}</b></div>`}</div>
+    <div class="muted">${r.modelled ? `Won ${r.wins} of ${n} · ` : ""}${n + (r.open ? 1 : 0)} trades, ${r.orders} orders (each buy and each sell counts as one)</div>
     ${msg.covered < msg.candles ? `<div class="down">Footprint loaded for ${msg.covered} of ${msg.candles} candles, so trades may be missing. Zoom out until the whole day is on screen.</div>` : ""}
-    ${r.trades.map((t, i) => `<div class="trade"><div><b>${i + 1}. ${esc(t.label)}</b><b>${pts(tradePoints(t))}</b></div>
-      <div class="muted"><span>${t.entryAt.slice(11, 16)} → ${t.exitAt.slice(11, 16)} · ${fmtInr(t.entry)} → ${fmtInr(t.exit)}</span>${inr(t.net)}</div>
-      <div class="muted"><span>chart ${fmtInr(t.entryUnder)} → ${fmtInr(t.exitUnder)}</span><span>${esc(t.reason)}</span></div></div>`).join("")}
-    ${r.open ? `<div class="trade"><div><b>${n + 1}. ${esc(r.open.label)}</b><b>${pts(r.open.pts)}</b></div><div class="muted"><span>${r.open.at.slice(11, 16)} · still open, not in the totals</span></div></div>` : ""}
+    ${r.trades.map((t, i) => `<div class="trade"><div><b>${i + 1}. ${esc(t.label)}${t.setup === RETEST ? ` <span class="muted">retest</span>` : ""}</b><b>${pts(r.modelled ? t.points : tradePoints(t))}</b></div>
+      <div class="muted"><span>${t.entryAt.slice(11, 16)} → ${t.exitAt.slice(11, 16)}</span><span>${esc(t.reason)}</span></div>
+      ${r.modelled ? `<div><span>${esc(name)} ${fmtInr(t.entryUnder)} → ${fmtInr(t.exitUnder)}</span>${pts(t.points)}</div>` : ""}
+      <div><span>Option ₹${fmtInr(t.entry)} → ₹${fmtInr(t.exit)}${r.modelled ? ` <span class="muted">est.</span>` : ""}</span>${pts(tradePoints(t))}</div>
+      ${level("Target", t.target, t)}${level("Stop", t.sl, t)}
+      <div><span class="muted">After charges</span>${inr(t.net)}</div></div>`).join("")}
+    ${r.open ? `<div class="trade"><div><b>${n + 1}. ${esc(r.open.label)}</b><b>${pts(r.modelled ? r.open.move : r.open.pts)}</b></div><div class="muted"><span>${r.open.at.slice(11, 16)} · still open, not in the totals</span></div></div>` : ""}
     ${!n && !r.open ? `<div class="muted">No auto trades on this day.</div>` : ""}
     ${r.skipped.length ? `<details${n || r.open ? "" : " open"}><summary class="muted">${r.skipped.length} signals not traded</summary>${r.skipped.map((s) => `<div class="muted">${esc(s)}</div>`).join("")}</details>` : ""}`
 }
@@ -94,10 +102,10 @@ function rulesHtml() {
     <label>Stop loss${pick("stop", [["candle", "Signal candle low / high"], ["auto", "Auto (by trend)"], ["level", `Last ${lv}`], ["band", `Behind its ${bd}`], ["points", "Points"]])}</label>
     ${prefs.target === "points" ? `<label>Target (chart pts)${num("targetPts")}</label>` : ""}${prefs.stop === "points" ? `<label>Stop (chart pts)${num("stopPts")}</label>` : ""}
     <label>Lots${num("lots")}</label></div>
-    <div style="display:grid;gap:6px;margin-top:8px">${check("trendOnly", "Only trade with the trend")}${check("lines", "Show on the chart")}</div>`
+    <div style="display:grid;gap:6px;margin-top:8px">${check("block", "Skip if an opposite zone is in the way")}${prefs.block ? `<label>Look ahead for zones, at most (chart pts)${num("blockPts")}</label>` : ""}${check("retest", "Enter on a retest of a zone (once each)")}${check("trendOnly", "Only trade with the trend")}${check("lines", "Show on the chart")}</div>`
 }
 
-let shown = "", shownRules = ""
+let shown = "", shownRules = "", shownGuide = ""
 function render() {
   if (!alive() || !loaded) return
   if (!settings.on || !settings.day) { host.remove(); return }
@@ -106,9 +114,11 @@ function render() {
   panel.classList.toggle("min", prefs.min)
   panel.style.left = `${Math.max(0, Math.min(window.innerWidth - 320, prefs.x))}px`
   panel.style.top = `${Math.max(0, Math.min(window.innerHeight - 40, prefs.y))}px`
-  head.innerHTML = msg ? `${esc(msg.date)}${prefs.min && msg.result ? ` · ${pts(msg.result.points)}` : ""}` : ""
+  head.innerHTML = msg ? `${esc(msg.date)}${prefs.min && msg.result ? ` · ${pts(msg.result.modelled ? msg.result.moved : msg.result.points)}` : ""}` : ""
   const html = resultHtml(), r = rulesHtml()
   if (html !== shown) out.innerHTML = shown = html
+  const g = guideHtml(model)
+  if (g !== shownGuide) root.querySelector("#guide")!.innerHTML = shownGuide = g      // only when it changes: it stays open
   if (r !== shownRules) rules.innerHTML = shownRules = r
 }
 

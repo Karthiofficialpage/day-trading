@@ -19,10 +19,10 @@ import type { OpeningSetup, ToolboxSettings } from "@/lib/toolbox"
 
 import { buildRows, findStacks, findZones, RULES, verdict, type FpCandle, type Level, type Reading, type Rules, type Zone } from "./footprint/model"
 import { renderFootprint } from "./footprint/view"
-import type { Signal } from "./paper/auto"
+import { standingZones, type Signal, type Standing } from "./paper/auto"
 import { DAY_DEFAULTS, simulateDay, type DayCandle, type DayMessage, type DayPrefs, type Model } from "./paper/day"
 import { chartTime, renderDayTotals, renderTradeLines, type TradeLine } from "./paper/lines"
-import type { Quote } from "./paper/model"
+import { chartNameOf, type Quote } from "./paper/model"
 import { DEFAULTS, type Settings } from "./settings"
 
 const DAY = 86400
@@ -539,7 +539,8 @@ function drawTrades(st: ChartState, d: Data, m: ReturnType<typeof mapper>) {
   st.trades.setAttribute("height", String(m.h))
   st.trades.setAttribute("viewBox", `0 0 ${m.w} ${m.h}`)
   st.trades.innerHTML = (list.length ? renderTradeLines(ctx, list) : "") + (result?.lines.length ? renderDayTotals(m.w, m.h, ctx.col, {
-    date: iso(d.day), trades: result.lines.length, orders: result.orders, wins: result.wins, closed: result.trades.length, points: result.points, net: result.net,
+    date: iso(d.day), trades: result.lines.length, orders: result.orders, wins: result.wins, closed: result.trades.length, points: result.points,
+    moved: result.modelled ? result.moved : null, name: chartNameOf(result.lines[0].label), net: result.net,
   }) : "")
 }
 
@@ -629,16 +630,17 @@ function readDay(c: Tv, st: ChartState) {
   const utc = (t: number) => t - tzOffset(d.tz, t)
   const today = d.bars.filter((b) => Math.floor(b.time / DAY) === d.day && b.time !== liveT && utc(b.time) + d.interval <= now)
   const verdicts = new Map(fp.candles.map((k) => [k.time, verdict(k)]))
+  const stacks = new Map(fp.candles.map((k) => [k.time, k.stacks]))
   const setup = d.setups[0]
   const lines = setup?.start != null ? { start: setup.start, step: settings.step, band: settings.bandPts } : null
   const last = today[today.length - 1]
-  const key = JSON.stringify([base.symbol, base.res, base.date, today.length, last?.close, [...verdicts].filter(([t]) => t !== liveT), lines, setup?.doji, dayPrefs, dayModel])
+  const key = JSON.stringify([base.symbol, base.res, base.date, today.length, last?.close, fp.candles.filter((k) => !k.live).map((k) => [k.time, ...k.stacks.map((z) => `${z.bull}${z.bottom}-${z.top}`)]), lines, setup?.doji, dayPrefs, dayModel])
   if (st.day?.key === key) return
   const moves = lines ? realMoves(today, lines.start, lines.step, lines.band) : []
   let m = 0, trend: 0 | 1 | -1 = 0
   const candles = today.map((b): DayCandle => {
     while (m < moves.length && moves[m].time <= b.time) trend = moves[m++].up ? 1 : -1
-    return { t: utc(b.time), o: b.open, h: b.high, l: b.low, c: b.close, verdict: verdicts.get(b.time) ?? null, trend }
+    return { t: utc(b.time), o: b.open, h: b.high, l: b.low, c: b.close, verdict: verdicts.get(b.time) ?? null, stacks: stacks.get(b.time) ?? [], trend }
   })
   st.day = { key, msg: {
     ...base, state: "ok", candles: candles.length, covered: candles.filter((k) => k.verdict).length,
@@ -664,6 +666,20 @@ function postDay() {
 }
 
 /** Every chart's newest closed footprint candle with the day's lines and trend, for the auto trader. */
+const zoneCache = new WeakMap<object, { key: string; zones: Standing[] }>()
+/** The zones standing after the newest closed candle, from the day's candles so far. */
+function zonesNow(c: Tv, d: Data, fp: Footprint, t: number): Standing[] {
+  const key = [d.symbol, d.res, d.day, t, fp.candles.length, fp.zones.length].join("|")
+  const old = zoneCache.get(c)
+  if (old?.key === key) return old.zones
+  const until = t + tzOffset(d.tz, t)
+  const stacks = new Map(fp.candles.map((k) => [k.time, k.stacks]))
+  const all = standingZones(d.bars.filter((b) => Math.floor(b.time / DAY) === d.day && b.time <= until)
+    .map((b) => ({ t: b.time - tzOffset(d.tz, b.time), o: b.open, h: b.high, l: b.low, c: b.close, stacks: stacks.get(b.time) ?? [] })))
+  const zones = all[all.length - 1] ?? []
+  zoneCache.set(c, { key, zones })
+  return zones
+}
 const signalSent = new WeakMap<object, { sig: string; at: number }>()
 let signalAt = 0
 function postSignals() {
@@ -686,9 +702,9 @@ function postSignals() {
       const moves = realMoves(d.bars.filter((b) => Math.floor(b.time / DAY) === d.day && b.time <= until), lines.start, lines.step, lines.band)
       if (moves.length) trend = moves[moves.length - 1].up ? 1 : -1
     }
-    const signal: Signal = { state: !on ? "off" : otherDay ? "other-day" : st.fp?.state ?? "loading", quote, candle, lines, doji: !!setup?.doji, trend }
+    const signal: Signal = { state: !on ? "off" : otherDay ? "other-day" : st.fp?.state ?? "loading", quote, candle, zones: candle && st.fp ? zonesNow(c, d, st.fp, candle.t) : [], lines, doji: !!setup?.doji, trend }
     // on a change, and every two seconds so the panel knows the feed is alive
-    const sig = JSON.stringify([signal.state, candle, lines, trend]), sent = signalSent.get(c)
+    const sig = JSON.stringify([signal.state, candle, signal.zones.length, lines, trend]), sent = signalSent.get(c)
     if (sent?.sig === sig && now - sent.at < 2000) continue
     signalSent.set(c, { sig, at: now })
     window.postMessage({ source: "nselab-page", signal }, "*")
