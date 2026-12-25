@@ -9,10 +9,10 @@ import { tradeLines, type TradeLine } from "./lines.ts"
 import { chartDir, classify, fmtTime, fresh, mtm, onQuote, pricePoints, resSeconds, round2, tradePoints, type AutoPrefs, type Prefs, type Quote, type Trade } from "./model.ts"
 
 export const DAY_KEY = "nselab-day"
-export type DayRules = Pick<AutoPrefs, "lots" | "where" | "block" | "blockPts" | "retest" | "target" | "targetPts" | "stop" | "stopPts" | "opposite" | "trendOnly">
+export type DayRules = Pick<AutoPrefs, "lots" | "where" | "toZone" | "minRoom" | "retest" | "target" | "targetPts" | "stop" | "stopPts" | "opposite" | "trendOnly">
 export type DayPrefs = DayRules & { lines: boolean; x: number; y: number; min: boolean }
 export const DAY_DEFAULTS: DayPrefs = {
-  lots: 1, where: "levels", block: true, blockPts: 50, retest: true, target: "auto", targetPts: 50, stop: "candle", stopPts: 15, opposite: "exit", trendOnly: false, lines: true, x: 350, y: 120, min: false,
+  lots: 1, where: "levels", toZone: true, minRoom: 10, retest: true, target: "auto", targetPts: 50, stop: "candle", stopPts: 15, opposite: "exit", trendOnly: false, lines: true, x: 350, y: 120, min: false,
 }
 /** How options are modelled and lots are sized: the paper account's settings, read only. */
 export type Model = Pick<Prefs, "premium" | "delta" | "lotSizes" | "squareOff">

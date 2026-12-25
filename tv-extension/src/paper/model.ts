@@ -84,7 +84,7 @@ export type AutoPrefs = {
   target: "auto" | "level" | "band" | "points" | "none"; targetPts: number
   stop: "candle" | "auto" | "level" | "band" | "points"; stopPts: number
   where: "levels" | "all"       // enter only at the 50 levels, or on every zone
-  block: boolean; blockPts: number   // skip an entry with an unbroken opposite zone ahead, looking at most this far
+  toZone: boolean; minRoom: number   // an unbroken opposite zone ahead is the target; no entry closer to it than this
   retest: boolean               // also enter when price comes back to a standing zone and turns away again
   retested: string[]            // zones that have had their one retest entry today
   used: string[]                // levels already traded ("26000|1"), free again once price reaches another level
@@ -135,7 +135,7 @@ export function fresh(capital = DEFAULT_CAPITAL, prefs?: Prefs): PaperState {
     ledger: [{ id: "L1", at, kind: "reset", amount: capital, balance: capital, note: "Account opened" }],
     fills: [], positions: [], trades: [],
     prefs: prefs ?? {
-      auto: { on: false, owner: "", symbol: "", res: "", lots: 1, target: "auto", targetPts: 50, stop: "candle", stopPts: 15, where: "levels", block: true, blockPts: 50, retest: true, retested: [], used: [], opposite: "exit", trendOnly: false, seen: 0, acted: 0 },
+      auto: { on: false, owner: "", symbol: "", res: "", lots: 1, target: "auto", targetPts: 50, stop: "candle", stopPts: 15, where: "levels", toZone: true, minRoom: 10, retest: true, retested: [], used: [], opposite: "exit", trendOnly: false, seen: 0, acted: 0 },
       lines: true,
       lotSizes: {}, premium: 100, delta: 0.5, shortMarginPerLot: 120000, futMarginPct: 12,
       squareOff: true, autoCsv: false, x: null, y: null, min: false, tab: "trade",

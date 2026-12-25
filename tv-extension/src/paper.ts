@@ -3,7 +3,7 @@
  * account in chrome.storage.local and gets prices from the overlay (page world), which posts the last
  * candle of every chart on screen. Drawn inside a shadow root so TradingView's styles can't touch it.
  */
-import { autoPosition, autoStep, blocker, planLevels, zoneName, type Signal } from "./paper/auto"
+import { autoPosition, autoStep, planTrade, type Signal } from "./paper/auto"
 import { fundsCsv, ordersCsv, tradesCsv } from "./paper/csv"
 import { guideHtml } from "./paper/guide"
 import { tradeLines } from "./paper/lines"
@@ -228,8 +228,8 @@ function autoCard() {
         ${a.stop === "points" ? `<label>Stop (chart pts)${num("stopPts", a.stopPts)}</label>` : "<span></span>"}` : ""}
       <label>Lots${num("lots", a.lots)}</label>
     </div>
-    ${sw('data-auto="block"', a.block, "Skip if an opposite zone is in the way")}
-    ${a.block ? `<label>Look ahead for zones, at most (chart pts)${num("blockPts", a.blockPts)}</label>` : ""}
+    ${sw('data-auto="toZone"', a.toZone, "Target an opposite zone if it comes first")}
+    ${a.toZone ? `<label>Skip if that zone is closer than (chart pts)${num("minRoom", a.minRoom)}</label>` : ""}
     ${sw('data-auto="retest"', a.retest, "Enter on a retest of a zone (once each)")}
     ${sw('data-auto="trendOnly"', a.trendOnly, "Only trade with the trend")}
     ${sw('data-pref="lines"', st.prefs.lines, "Trade lines on the chart")}
@@ -257,9 +257,7 @@ function autoStatus() {
   else {
     lines.push(`Trend: ${s.trend > 0 ? "up" : s.trend < 0 ? "down" : "none yet"}`)
     const show = (dir: 1 | -1) => {
-      const p = planLevels(s.quote.c, dir, s, a)
-      const wall = typeof p === "string" ? null : blocker(s.quote.c, dir, p.target, s.zones, a)
-      if (wall) return `${dir > 0 ? "Buy" : "Sell"}: blocked by a ${zoneName(wall)}`
+      const p = planTrade(s.quote.c, dir, s, a)
       return typeof p === "string" ? `${dir > 0 ? "Buy" : "Sell"}: ${p}` : `${dir > 0 ? "Buy" : "Sell"} after this candle: target ${p.target == null ? "none" : fmtInr(p.target)}, stop ${p.sl == null ? "none" : fmtInr(p.sl)}`
     }
     const both = [show(1), show(-1)]
@@ -477,8 +475,8 @@ panel.addEventListener("change", async (e) => {
       autoNote = ""
       if (want) Object.assign(a, { on: true, owner: TAB, symbol: active!.symbol, res: active!.res, seen: 0, acted: 0, used: [], retested: [] })
       else a.on = false
-    } else if (d.auto === "trendOnly" || d.auto === "block" || d.auto === "retest") a[d.auto] = (el as HTMLInputElement).checked
-    else if (d.auto === "lots" || d.auto === "blockPts" || d.auto === "targetPts" || d.auto === "stopPts") {
+    } else if (d.auto === "trendOnly" || d.auto === "toZone" || d.auto === "retest") a[d.auto] = (el as HTMLInputElement).checked
+    else if (d.auto === "lots" || d.auto === "minRoom" || d.auto === "targetPts" || d.auto === "stopPts") {
       const n = d.auto === "lots" ? Math.round(Number(el.value)) : Number(el.value)
       if (!(n > 0)) { render(); return }
       a[d.auto] = n

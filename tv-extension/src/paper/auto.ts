@@ -6,8 +6,8 @@
  *           A level gives one trade a side until price has reached another level.
  *   Retest  price has left a standing zone, comes back into it and closes out of it again in the zone's
  *           direction: one entry per zone, at any price
- *   Blocked neither entry is taken with an unbroken opposite zone between the price and the target
- *           (looking at least 20 and at most `blockPts` points ahead)
+ *   Zone ahead  an unbroken opposite zone before the target becomes the target (its near edge), for both
+ *           entries and both sides; closer than `minRoom` points there is no entry
  *   Stop    the signal candle's low for a buy, its high for a sell
  *   Exit    stop, target, or a closed candle with a zone on the opposite side
  *
@@ -36,7 +36,6 @@ export type Signal = {
 
 export const SETUP = "Imbalance (auto)"
 export const RETEST = "Imbalance retest (auto)"
-const MIN_LOOK = 20
 
 /** A zone no closed candle has closed through. `left` = price has since moved clear of it, so a return is a retest. */
 export type Standing = { id: string; bull: boolean; bottom: number; top: number; rows: number; t: number; left: boolean }
@@ -52,12 +51,12 @@ export function standingZones(candles: (Ohlc & { t: number; stacks: Stack[] })[]
   })
 }
 
-/** The nearest opposite zone in the way of a trade from `price`, within reach of its target. */
-export function blocker(price: number, dir: Dir, target: number | null, zones: Standing[], a: Pick<AutoPrefs, "block" | "blockPts">): Standing | null {
-  if (!a.block) return null
-  const look = Math.min(a.blockPts, Math.max(MIN_LOOK, target == null ? Infinity : dir * (target - price)))
-  const near = (z: Standing) => dir * ((dir > 0 ? z.bottom : z.top) - price), far = (z: Standing) => dir * ((dir > 0 ? z.top : z.bottom) - price)
-  return zones.filter((z) => z.bull !== dir > 0 && far(z) > 0 && near(z) <= look).sort((x, y) => near(x) - near(y))[0] ?? null
+/** The nearest unbroken opposite zone ahead of a trade from `price`, and the points left before it (0 or less = inside it). */
+export function zoneAhead(price: number, dir: Dir, zones: Standing[]): { zone: Standing; edge: number; room: number } | null {
+  const far = (z: Standing) => dir * ((dir > 0 ? z.top : z.bottom) - price)
+  return zones.filter((z) => z.bull !== dir > 0 && far(z) > 0)
+    .map((zone) => { const edge = round2(dir > 0 ? zone.bottom : zone.top); return { zone, edge, room: round2(dir * (edge - price)) } })
+    .sort((x, y) => x.room - y.room)[0] ?? null
 }
 export const zoneName = (z: Standing) => `${z.bull ? "buy" : "sell"} zone ${round2(z.bottom)}–${round2(z.top)}`
 
@@ -135,6 +134,15 @@ export function planLevels(price: number, dir: Dir, sig: Pick<Signal, "lines" | 
   return plan
 }
 
+/** The same, with an opposite zone ahead as the target when it comes first. */
+export function planTrade(price: number, dir: Dir, sig: Signal, a: AutoPrefs): Plan | string {
+  const plan = planLevels(price, dir, sig, a)
+  const ahead = a.toZone ? zoneAhead(price, dir, sig.zones) : null
+  if (typeof plan === "string" || !ahead) return plan
+  if (ahead.room < a.minRoom) return `${zoneName(ahead.zone)} is too close (${ahead.room > 0 ? `${ahead.room} pts` : "price is in it"})`
+  return plan.target == null || dir * (plan.target - ahead.edge) > 0 ? { ...plan, target: ahead.edge } : plan
+}
+
 /** What the auto trader buys or sells for a signal; null = this chart has no trade on that side. */
 function order(inst: Instrument, dir: Dir): { inst: Instrument; action: "BUY" | "SELL" | "CE" | "PE" } | null {
   // index and futures charts: buy the ATM option (futures margin is out of reach for a small account)
@@ -200,10 +208,8 @@ export function autoStep(st: PaperState, sig: Signal, now = Date.now() / 1000): 
     if (a.trendOnly && sig.trend !== d) return "not with the trend"
     const o = order(classify(q), d)
     if (!o) return "auto only buys options"
-    const plan = planLevels(q.c, d, sig, a)
+    const plan = planTrade(q.c, d, sig, a)
     if (typeof plan === "string") return plan
-    const wall = blocker(q.c, d, plan.target, sig.zones, a)
-    if (wall) return `${zoneName(wall)} is in the way`
     const err = open(st, { inst: o.inst, quote: q, action: o.action, lots: a.lots, slPts: null, tgtPts: null, setup })
     if (err) return err
     const p = st.positions[st.positions.length - 1]
