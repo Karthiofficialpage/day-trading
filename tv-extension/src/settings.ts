@@ -2,6 +2,7 @@
 export type Settings = {
   on: boolean
   paper: boolean   // the paper trading panel (src/paper.ts)
+  day: boolean     // the Day results panel: a whole day of auto trades, apart from paper trading (src/day.ts)
   structure: boolean; bos: boolean; choch: boolean; swings: boolean
   orderBlocks: boolean; obHideBroken: boolean
   fvg: boolean; fvgHideFilled: boolean
@@ -14,6 +15,7 @@ export type Settings = {
 export const DEFAULTS: Settings = {
   on: true,
   paper: true,
+  day: true,
   structure: true, bos: true, choch: true, swings: false,
   orderBlocks: true, obHideBroken: true,
   fvg: false, fvgHideFilled: true,

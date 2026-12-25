@@ -7,9 +7,10 @@ import { chartDir, mtm, pricePoints, signedPts, type PaperState } from "./model.
 export type TradeLine = {
   id: string; symbol: string; label: string; dir: 1 | -1; auto: boolean
   entry: number; entryAt: string; pts: number
-  sl: number | null; target: number | null          // open trades only
+  sl: number | null; target: number | null
   rate: number                                      // contract points per chart point (an option's delta)
   exit: number | null; exitAt: string | null; reason: string
+  sim?: number      // number in the Day results list: not a paper trade, nothing to drag or click
 }
 
 export function tradeLines(st: PaperState): TradeLine[] {
@@ -17,7 +18,7 @@ export function tradeLines(st: PaperState): TradeLine[] {
   return [
     ...st.trades.slice(-300).map((t): TradeLine => ({
       id: t.id, symbol: t.symbol, label: t.label, dir: t.direction === "LONG" ? 1 : -1, auto: !!t.auto, entry: t.entryUnder, entryAt: t.entryAt,
-      pts: pricePoints(t.gross, t.qty), sl: null, target: null, rate: 1, exit: t.exitUnder, exitAt: t.exitAt, reason: t.reason,
+      pts: pricePoints(t.gross, t.qty), sl: t.sl ?? null, target: t.target ?? null, rate: 1, exit: t.exitUnder, exitAt: t.exitAt, reason: t.reason,
     })),
     ...st.positions.map((p): TradeLine => ({
       id: p.id, symbol: p.contract.kind === "model" ? p.contract.underlying : p.contract.symbol, label: p.label, dir: chartDir(p) > 0 ? 1 : -1,
@@ -56,6 +57,20 @@ export function renderTradeLines(ctx: LayerCtx, lines: TradeLine[]) {
     if (x == null || y == null) continue
     const side = col(l.dir > 0 ? "--buy" : "--sell")
     const result = col(l.pts > 0 ? "--profit" : l.pts < 0 ? "--loss" : "--muted-foreground")
+    if (l.sim) {
+      const end = l.exitAt ? xAt(l.exitAt) : w, y2 = l.exit != null ? toY(l.exit) : null
+      if (end == null) continue
+      const x2 = Math.max(end, x + 14)      // in and out on one candle still shows
+      for (const [p, c] of [[l.target, "--profit"], [l.sl, "--loss"]] as const) {
+        const yy = p == null ? null : toY(p)
+        if (yy != null) out += `<line x1="${x}" y1="${yy}" x2="${x2}" y2="${yy}" stroke="${col(c)}" stroke-width="1.5" stroke-dasharray="2 3"/>`
+      }
+      out += `<line x1="${x}" y1="${y}" x2="${x2}" y2="${y2 ?? y}" stroke="${result}" stroke-width="1.5"/>`
+      out += arrow(x, y, l.dir > 0, side)
+      out += text(x, y + (l.dir > 0 ? 25 : -17), `${l.sim}`, side, "middle")
+      if (y2 != null) out += `<circle cx="${x2}" cy="${y2}" r="4" fill="${bg}" stroke="${result}" stroke-width="2"/>${text(x2 + 8, y2 + 4, `${l.sim}: ${signedPts(l.pts)} · ${l.reason}`, result)}`
+      continue
+    }
     if (l.exit != null && l.exitAt) {
       const x2 = xAt(l.exitAt), y2 = toY(l.exit)
       if (x2 == null || y2 == null) continue

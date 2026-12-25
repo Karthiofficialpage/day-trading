@@ -23,7 +23,7 @@ async function injectIntoOpenTabs() {
     try {
       await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["bridge.js"] })
       await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["overlay.js"], world: "MAIN" })
-      await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["paper.js", "footprint.js"] })
+      await chrome.scripting.executeScript({ target: { tabId: t.id }, files: ["paper.js", "footprint.js", "day.js"] })
     } catch { /* tab still loading or not scriptable */ }
   }
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 
 import { autoStep, planLevels } from "../src/paper/auto.ts"
+import { simulateDay } from "../src/paper/day.ts"
 import { tradesCsv } from "../src/paper/csv.ts"
 import { tradeLines } from "../src/paper/lines.ts"
 import { fresh, normalise, onQuote, stats, tradePoints } from "../src/paper/model.ts"
@@ -118,4 +119,28 @@ test("points reach the stats, the CSV and the chart lines; older accounts still 
   delete old.prefs.lines
   assert.equal(normalise(old).prefs.auto.on, false)
   assert.equal(normalise(old).prefs.lines, true)
+})
+
+const DAY_RULES = { lots: 1, target: "auto", targetPts: 50, stop: "auto", stopPts: 15, opposite: "exit", trendOnly: false }
+const candle = (i, c, verdict = "none", x = {}) => ({ t: T0 + i * 300, o: c, h: c, l: c, c, verdict, trend: 0, ...x })
+test("day results: a whole old day at once, first candle included, same as stepping through it", () => {
+  const cs = [candle(0, 26020, "buy", { trend: 1 }), candle(1, 26030), candle(2, 26040, "sell"), candle(3, 26030, "sell"), candle(4, 26020, "none", { h: 26060 }), candle(5, 26020, "buy")]
+  const r = simulateDay(quote(T0 + 9e5, 1), cs, lines, false, DAY_RULES)
+  assert.deepEqual(r.trades.map((t) => [t.label, t.reason, tradePoints(t)]), [["NIFTY 26000 CE", "Opposite imbalance", 10], ["NIFTY 26050 PE", "Stop loss", -10]])
+  assert.equal(r.trades[0].entryAt, "2026-12-24 10:30:00")
+  assert.equal(r.points, 0)
+  assert.equal(r.open.label, "NIFTY 26000 CE")
+  assert.deepEqual(r.lines.map((l) => l.sim), [1, 2, 3])
+})
+test("day results: today's candles keep their own times, and the day is squared off", () => {
+  const now = Math.floor(Date.now() / 1000)
+  const r = simulateDay(quote(now, 1), [{ ...candle(0, 26020, "buy"), t: now - 300 }], null, false, { ...DAY_RULES, stop: "points", target: "none" }, { squareOff: false })
+  assert.equal(Date.parse(r.open.at.replace(" ", "T") + "+05:30") / 1000, now - 300)
+  const end = simulateDay(quote(T0, 1), [candle(0, 26020, "buy"), candle(58, 26025)], lines, false, DAY_RULES)
+  assert.equal(end.trades[0].reason, "Square-off")
+})
+test("day results: a day without opening lines says why it did not trade", () => {
+  const r = simulateDay(quote(T0, 1), [candle(0, 26020, "buy")], null, false, DAY_RULES)
+  assert.equal(r.trades.length, 0)
+  assert.match(r.skipped[0], /1-minute chart/)
 })
