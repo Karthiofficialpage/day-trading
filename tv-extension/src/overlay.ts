@@ -515,10 +515,10 @@ function render(c: Tv) {
     const start = d.setups[0]?.start
     // "only at the levels" with no starting line (a doji opening, or not known yet): nothing to be near to
     const found = s.buNear && start == null ? [] : findBubbles(st.fp.candles, st.fp.before, {
-      measure: s.buMeasure, look: s.buLook, small: s.buSmall, medium: s.buMedium, large: s.buLarge, balanced: s.buBalanced,
+      measure: s.buMeasure, look: s.buLook, three: s.buThree, small: s.buSmall, medium: s.buMedium, large: s.buLarge, balanced: s.buBalanced, place: s.buPlace, wait: s.buWait,
       near: s.buNear && start != null ? { start, step: s.step, band: s.bandPts } : null,
     })
-    out += renderBubbles(ctx, found, { size: s.buSize, label: s.buLabel })
+    out += renderBubbles(ctx, found, { size: s.buSize, label: s.buLabel, arrows: s.buArrows })
   }
   // everything stays inside the active day's strip, so nothing spills onto the days around it
   const x0 = Math.max(0, m.left), x1 = Math.min(w, m.right)

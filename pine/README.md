@@ -15,32 +15,36 @@ It needs a plan with footprint data (Premium or Ultimate), the symbol must have 
 
 | What you see | What it means |
 |---|---|
-| Any bubble | This candle traded more, or more one-sidedly, than at least 75% of the 100 candles before it |
+| Any bubble | This candle traded more, or more one-sidedly, than 75% of the candles before it, in at least 2 of 3 windows (the last 20, 50 and 100 candles) |
 | Size | Small from 75%, medium from 90%, large from 97% |
-| Position | The price row where that candle traded the most |
-| Green / red | Buying led / selling led |
-| Yellow | Heavy trading, but buys and sells almost equal (delta under 5% of volume) |
+| Position | The price row where the leading side won by the most: where buyers or sellers were strongest |
+| Green | Buying led, and the candle closed up |
+| Red | Selling led, and the candle closed down |
+| Yellow | The two disagree (buying led but the candle fell, or the reverse), or buys and sells were almost equal |
+| Arrow | On the first later candle that **closed** beyond the bubble candle's high or low, within 12 candles the same day. A dotted line in the bubble's colour leads to it |
 | Number | The candle's volume. In the Pine version, point at it for buy, sell, delta and the nearest level |
 
 ## Read it at a level
 
-A bubble shows effort. Wait for the candles after it to show the result.
+A bubble shows effort. The arrow shows the result.
 
 | At the level | Possible reading |
 |---|---|
-| Large green, and price closes above the band and stays there | Buyers pushed through: a real break up |
-| Large green, but price stalls or closes back below | Buying was absorbed by sellers: the break may fail |
-| Large red, and price closes below the band and stays there | Sellers pushed through: a real break down |
-| Large red, but price holds or closes back above | Selling was absorbed by buyers: the level may hold |
-| Yellow | A fight with no winner yet |
-| A break with no bubble | Little volume behind it |
+| Green bubble, then an up arrow above the band | Buyers pushed through |
+| Green bubble, then a down arrow | Buying was absorbed: the break up failed |
+| Red bubble, then a down arrow below the band | Sellers pushed through |
+| Red bubble, then an up arrow | Selling was absorbed: the level held |
+| Yellow bubble | Effort without a result inside the candle, sometimes absorption. Wait for the arrow |
+| Bubble with no arrow | Price stayed inside that candle's range for 12 candles |
 
-These are readings to test, not tested signals: no backtest has been run on them.
+**A bubble's colour does not predict the next move.** On NIFTY, with delta estimated from smaller candles (5-minute: 29 days, 15-minute: 139 days, up to 4 Dec 2026), price went the bubble's way 49 to 53% of the time over the next 1, 3 and 6 candles. The arrow appears after the break, so it confirms a move and does not forecast one. Trading the arrow has not been tested.
 
 ## Settings to try
 
 - **Too many bubbles:** raise "Small from" to 85 or 90.
 - **Only our levels:** switch on "Only bubbles inside a level's band".
+- **Bubbles beside the candles:** set the place to "Candle high / low": red at the high, green and yellow at the low.
+- **More or fewer arrows:** "Break arrows for" All, Medium and large, or None.
 - **One-sided candles only:** set "Unusual by" to Delta.
 - **An option's own chart:** set the row size to 0.5 or 1. The 50-point levels are for the index, so switch them off there.
 

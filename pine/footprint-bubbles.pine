@@ -1,25 +1,30 @@
 //@version=6
 // NSE Lab: Footprint bubbles
-// One bubble per unusually busy candle, placed at the price row that traded the most.
+// One bubble per unusually busy candle, placed at the price row the leading side won by the most.
 //   Size    how unusual the candle is against the candles before it
-//   Colour  green = buying led, red = selling led, yellow = balanced
+//   Colour  green = buying led and the candle rose, red = selling led and it fell, yellow = they disagree or balanced
+//   Arrow   on the later candle that closed beyond the bubble's candle: which way price really went
 // Also draws our opening lines (starting line, 50-point levels, +/-15 bands) for the last day.
 // Needs a TradingView plan with footprint data (Premium or Ultimate). The rules match tv-extension/src/footprint/bubbles.ts.
-indicator("NSE Lab: Footprint bubbles", "Bubbles", overlay = true, max_labels_count = 500, max_lines_count = 100, max_boxes_count = 100)
+indicator("NSE Lab: Footprint bubbles", "Bubbles", overlay = true, max_labels_count = 500, max_lines_count = 500, max_boxes_count = 100)
 
 // ---------- settings ----------
 G1 = "Bubbles"
 float  rowPts   = input.float(5, "Footprint row size (points)", minval = 0.01, group = G1, tooltip = "NIFTY: 5. An option's own chart: 0.5 to 1. Use the same as your Volume footprint chart to match it.")
 string measure  = input.string("Either", "Unusual by", ["Either", "Volume", "Delta"], group = G1, tooltip = "Volume: total traded. Delta: buys minus sells. Either: whichever is more unusual.")
 int    look     = input.int(100, "Compare with the last (candles)", minval = 10, maxval = 1000, group = G1)
+bool   three    = input.bool(true, "Unusual in 2 of 3 windows", group = G1, tooltip = "The windows are a fifth, a half and all of the number above: 20, 50 and 100 candles. Off: only the full window.")
 float  pSmall   = input.float(75, "Small bubble from (percentile)", minval = 0, maxval = 100, group = G1, tooltip = "75 = busier than 75% of the candles before it. Raise it for fewer bubbles.")
 float  pMedium  = input.float(90, "Medium from", minval = 0, maxval = 100, group = G1)
 float  pLarge   = input.float(97, "Large from", minval = 0, maxval = 100, group = G1)
 float  balanced = input.float(5, "Balanced when delta is under (% of volume)", minval = 0, maxval = 100, group = G1)
+string place    = input.string("Strongest side", "Place the bubble at", ["Strongest side", "Candle high / low", "Busiest price"], group = G1, tooltip = "Strongest side: the price row the leading side won by the most.\nCandle high / low: red at the high, green and yellow at the low.\nBusiest price: the row that traded the most.")
+string arrows   = input.string("Medium and large", "Break arrows for", ["Medium and large", "All", "None"], group = G1, tooltip = "Drawn on the first later candle that closes beyond the bubble candle's high or low, the same day.")
+int    wait     = input.int(12, "Wait for a break (candles)", minval = 1, maxval = 100, group = G1)
 string textMode = input.string("Volume", "Number in the bubble", ["Volume", "Delta", "Both", "None"], group = G1)
 color  buyCol   = input.color(color.new(#10b981, 30), "Buying", group = G1)
 color  sellCol  = input.color(color.new(#ef4444, 30), "Selling", group = G1)
-color  evenCol  = input.color(color.new(#eab308, 30), "Balanced", group = G1)
+color  evenCol  = input.color(color.new(#eab308, 30), "Mixed", group = G1)
 
 G2 = "Opening lines"
 bool   showLines = input.bool(true, "Show the levels (last day)", group = G2)
@@ -71,7 +76,8 @@ int ticksPerRow = math.max(1, int(math.round(rowPts / syminfo.mintick)))
 footprint fp = request.footprint(ticksPerRow)
 float buyV = 0.0
 float sellV = 0.0
-float at = na
+float busy = na
+float strong = na
 var int seen = 0      // candles with a footprint so far: the first ones have nothing to be compared with
 if not na(fp)
     seen += 1
@@ -79,19 +85,40 @@ if not na(fp)
     sellV := fp.sell_volume()
     volume_row busiest = fp.poc()
     if not na(busiest)
-        at := (busiest.up_price() + busiest.down_price()) / 2
+        busy := (busiest.up_price() + busiest.down_price()) / 2
+    float lead = math.sign(buyV - sellV)
+    float best = na
+    for r in fp.rows()
+        float net = (r.buy_volume() - r.sell_volume()) * lead
+        float mid = (r.up_price() + r.down_price()) / 2
+        if na(best) or net > best or (net == best and mid < strong)
+            best := net
+            strong := mid
+    if lead == 0
+        strong := busy
 float total = buyV + sellV
 float delta = buyV - sellV
+// a side leads only when the candle closed its way too
+int side = math.abs(delta) < total * balanced / 100 ? 0 : delta > 0 and close > open ? 1 : delta < 0 and close < open ? -1 : 0
+float at = na(fp) ? na : place == "Candle high / low" ? (side == -1 ? high : low) : place == "Busiest price" ? busy : strong
 
 // ---------- how unusual it is ----------
-float rankV = ta.percentrank(total, look)
-float rankD = ta.percentrank(math.abs(delta), look)
+// with three windows, the middle of the three ranks: at or past a percentile exactly when 2 of the 3 are
+int lenS = math.max(1, int(math.round(look * 0.2)))
+int lenM = math.max(1, int(math.round(look * 0.5)))
+rankOf(float v) =>
+    float s = ta.percentrank(v, lenS)
+    float m = ta.percentrank(v, lenM)
+    float l = ta.percentrank(v, look)
+    three ? math.max(math.min(s, m), math.min(math.max(s, m), l)) : l
+float rankV = rankOf(total)
+float rankD = rankOf(math.abs(delta))
 float rank = measure == "Volume" ? rankV : measure == "Delta" ? rankD : math.max(rankV, rankD)
 float level = na(start) ? na : start + math.round((at - start) / stepPts) * stepPts
 bool nearLevel = not na(level) and math.abs(at - level) <= bandPts
 bool show = seen > look and total > 0 and not na(at) and rank >= pSmall and (not nearOnly or nearLevel)
 int tier = not show ? 0 : rank >= pLarge ? 3 : rank >= pMedium ? 2 : 1
-color col = math.abs(delta) < total * balanced / 100 ? evenCol : delta > 0 ? buyCol : sellCol
+color col = side == 1 ? buyCol : side == -1 ? sellCol : evenCol
 
 plotshape(tier == 1 ? at : na, "Small", shape.circle, location.absolute, col, size = size.small)
 plotshape(tier == 2 ? at : na, "Medium", shape.circle, location.absolute, col, size = size.normal)
@@ -103,8 +130,38 @@ if tier > 0
     string d = (delta > 0 ? "+" : "") + str.tostring(delta, format.volume)
     string txt = textMode == "Volume" ? v : textMode == "Delta" ? d : textMode == "Both" ? v + "\n" + d : " "
     string where = na(level) ? "" : "\n" + (nearLevel ? "At level " : "Nearest level ") + str.tostring(level, "#.00") + " (" + str.tostring(at - level, "+#.0;-#.0;0") + ")"
-    string tip = "Volume " + v + "\nBuy " + str.tostring(buyV, format.volume) + "  Sell " + str.tostring(sellV, format.volume) + "\nDelta " + d + " (" + str.tostring(100 * delta / total, "#") + "%)\nBusiest price " + str.tostring(at, "#.00") + "\nBusier than " + str.tostring(rank, "#") + "% of the last " + str.tostring(look) + " candles" + where
+    string tip = "Volume " + v + "\nBuy " + str.tostring(buyV, format.volume) + "  Sell " + str.tostring(sellV, format.volume) + "\nDelta " + d + " (" + str.tostring(100 * delta / total, "#") + "%)\nPlaced at " + str.tostring(at, "#.00") + ", busiest price " + str.tostring(busy, "#.00") + "\nMore unusual than " + str.tostring(rank, "#") + "% of the candles before it" + where
     label.new(bar_index, at, txt, style = label.style_label_center, color = color.new(color.gray, 100), textcolor = chart.fg_color, size = size.tiny, tooltip = tip)
+
+// ---------- which way price went: the first later candle to CLOSE beyond the bubble's candle, the same day ----------
+type Waiting
+    int   bar
+    float price
+    float hi
+    float lo
+    color col
+var array<Waiting> pending = array.new<Waiting>()
+if timeframe.change("D")
+    array.clear(pending)
+bool brokeUp = false
+bool brokeDown = false
+if barstate.isconfirmed
+    if array.size(pending) > 0
+        for i = array.size(pending) - 1 to 0
+            Waiting p = array.get(pending, i)
+            bool up = close > p.hi
+            bool down = close < p.lo
+            if bar_index - p.bar > wait
+                array.remove(pending, i)
+            else if up or down
+                brokeUp := brokeUp or up
+                brokeDown := brokeDown or down
+                line.new(p.bar, p.price, bar_index, close, color = p.col, style = line.style_dotted)
+                array.remove(pending, i)
+    if arrows != "None" and tier >= (arrows == "All" ? 1 : 2)
+        array.push(pending, Waiting.new(bar_index, at, high, low, col))
+plotshape(brokeUp ? close : na, "Broke up", shape.triangleup, location.absolute, color.new(buyCol, 0), size = size.tiny)
+plotshape(brokeDown ? close : na, "Broke down", shape.triangledown, location.absolute, color.new(sellCol, 0), size = size.tiny)
 
 // ---------- levels of the last day ----------
 var array<line> lines = array.new<line>()
