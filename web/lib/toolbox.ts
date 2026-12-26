@@ -10,7 +10,7 @@ export type OpeningSetup = {
   combo: string
   doji: boolean
   start: number | null
-  source: "low" | "high" | null
+  source: "low" | "high" | "open" | null   // "open": the day's open (the TradingView extension's option)
 }
 type Candle = { open: number; high: number; low: number; close: number; colour: "green" | "red" | "doji" }
 

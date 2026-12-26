@@ -194,6 +194,12 @@ test("day results: the starting line is not used before 09:17", () => {
   const r = simulateDay(quote(t, 1, { res: "1" }), [k(0), k(1)], lines, false, { ...DAY_RULES, ...AT })
   assert.deepEqual([r.trades.length, r.open.at], [0, "2026-12-24 09:16:00"])
 })
+test("day results: levels from the day's open are used from the first candle", () => {
+  const t = Date.UTC(2026, 11, 24, 3, 45) / 1000
+  const k = (i) => ({ t: t + i * 60, o: 25997, h: 26009, l: 25994, c: 26008, verdict: "buy", stacks: [], trend: 0 })
+  const r = simulateDay(quote(t, 1, { res: "1" }), [k(0)], { ...lines, fromOpen: true }, false, { ...DAY_RULES, ...AT })
+  assert.deepEqual([r.trades.length, r.open.at], [0, "2026-12-24 09:15:00"])
+})
 
 const Z = (bull, bottom, top) => ({ bull, bottom, top, rows: 3 })
 const standing = (bull, bottom, top, x = {}) => ({ id: `${bull}${bottom}`, ...Z(bull, bottom, top), t: T0, left: false, ...x })

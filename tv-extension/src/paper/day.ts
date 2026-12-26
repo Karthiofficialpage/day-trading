@@ -50,8 +50,8 @@ export function simulateDay(base: Quote, candles: DayCandle[], lines: Lines | nu
     const quote: Quote = { ...base, t: k.t, o: k.o, h: k.h, l: k.l, c: k.c }
     onQuote(st, quote, past)
     if (!k.verdict) continue
-    // the starting line is known once the 09:16 candle has closed: nothing before 09:17 may use it
-    const known = nse && fmtTime(k.t + res, base.tz || "Asia/Kolkata").slice(11, 16) < "09:17" ? null : lines
+    // the starting line is known once the 09:16 candle has closed: nothing before 09:17 may use it. The day's open is known at once
+    const known = !lines?.fromOpen && nse && fmtTime(k.t + res, base.tz || "Asia/Kolkata").slice(11, 16) < "09:17" ? null : lines
     const s = autoStep(st, { state: "ok", quote, candle: { ...k, prevT: candles[i - 1]?.t ?? null, verdict: k.verdict }, zones: zones[i], lines: known, doji, trend: k.trend }, past)
     if (s.note && !s.opened && !s.closed.length) skipped.push(s.note)
   }

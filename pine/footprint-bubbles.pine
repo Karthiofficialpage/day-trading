@@ -28,11 +28,13 @@ color  evenCol  = input.color(color.new(#eab308, 30), "Mixed", group = G1)
 
 G2 = "Opening lines"
 bool   showLines = input.bool(true, "Show the levels (last day)", group = G2)
+string fromWhat  = input.string("Opening candles", "Levels start from", ["Opening candles", "Day's open"], group = G2, tooltip = "Opening candles: the starting line from the 09:15 and 09:16 one-minute candles.\nDay's open: the opening price of the day.")
 float  stepPts   = input.float(50, "Points apart", minval = 1, group = G2)
 float  bandPts   = input.float(15, "Band +/-", minval = 0, group = G2)
 bool   nearOnly  = input.bool(false, "Only bubbles inside a level's band", group = G2)
 
 // ---------- starting line: the 09:15 and 09:16 one-minute candles ----------
+// (or, with "Day's open", simply the day's opening price)
 // second candle green -> first candle's low; red -> first candle's high; a doji -> no lines that day
 [mT, mO, mH, mL, mC] = request.security_lower_tf(syminfo.tickerid, "1", [time, open, high, low, close], ignore_invalid_timeframe = true)
 var float o1 = na
@@ -43,19 +45,21 @@ var float start = na
 var float dayHi = na
 var float dayLo = na
 var int   dayT  = na
+bool fromOpen = fromWhat == "Day's open"
 if timeframe.change("D") or na(dayT)
     o1 := na
     h1 := na
     l1 := na
     c1 := na
-    start := na
+    // not on the chart's very first bar, which can be the middle of a day
+    start := fromOpen and timeframe.isintraday and not na(dayT) ? open : na
     dayHi := high
     dayLo := low
     dayT  := time
 dayHi := math.max(dayHi, high)
 dayLo := math.min(dayLo, low)
 int nMin = na(mT) ? 0 : array.size(mT)
-if nMin > 0 and timeframe.isintraday
+if nMin > 0 and timeframe.isintraday and not fromOpen
     for i = 0 to nMin - 1
         int t = array.get(mT, i)
         if hour(t, "Asia/Kolkata") == 9

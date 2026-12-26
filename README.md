@@ -36,7 +36,7 @@ It then opens your browser. You need Node.js LTS: the script installs it with Ho
 
 - **Smart money:** BOS / CHoCH, swing labels, order blocks (fresh / tested / broken), fair value gaps
 - **Value area:** yesterday's (or today's developing) POC, VAH, VAL and profile rows; the TPO profile
-- **Opening lines:** starting line, the 50-point levels with their ±15 bands, and real moves past a band
+- **Opening lines:** starting line, the 50-point levels with their ±15 bands, and real moves past a band. "Levels start from" in the popup counts the levels from the opening candles' starting line or from the day's open
 - **Volume footprint:** buying and selling imbalances, live (see below)
 
 `start.command` / `start.sh` / `start.bat` build it into `tv-extension/dist` every time they run. Load it in Chrome once:
@@ -70,11 +70,11 @@ The ratio, stacked count, minimal volume and "Ignore zeros" are the ones in that
 
 Keep the chart on the newest candle: signals wait while an older day is on screen.
 
-**Day results (separate from paper trading).** Open any date and this panel lists every trade the same rules would have taken that whole day, with no replay, and draws them numbered on the chart. It has its own switch in the popup and its own target, stop and lots, and it never changes the paper account's P&L, points, journal or CSV. The starting line is used only from 09:17, when it is known. Fills are at the signal candle's close, and when one candle touches both stop and target the stop counts first. It needs that day's footprint: the panel says how many candles TradingView has loaded.
+**Day results (separate from paper trading).** Open any date and this panel lists every trade the same rules would have taken that whole day, with no replay, and draws them numbered on the chart. It has its own switch in the popup and its own target, stop and lots, and it never changes the paper account's P&L, points, journal or CSV. The starting line is used only from 09:17, when it is known (the day's open from the first candle). Fills are at the signal candle's close, and when one candle touches both stop and target the stop counts first. It needs that day's footprint: the panel says how many candles TradingView has loaded.
 
 Two things work a little differently from the Strategy Lab:
 
-- **Opening lines** come from the 09:15 and 09:16 one-minute candles. Open each day once on the 1-minute chart; the extension remembers it and then shows the lines on every timeframe. (Checked against the engine for 4 Dec 2026: same starting line, and the same value area on the 1-minute chart.)
+- **Opening lines** come from the 09:15 and 09:16 one-minute candles. Open each day once on the 1-minute chart; the extension remembers it and then shows the lines on every timeframe. (Checked against the engine for 4 Dec 2026: same starting line, and the same value area on the 1-minute chart.) With "Levels start from" set to Day's open they are counted from the 09:15 opening price instead: any timeframe, doji openings too. Auto trades, Day results and "Only at the opening lines' levels" follow the same choice.
 - **Value area** counts the candles of the chart's timeframe. The Strategy Lab counts 1-minute candles, so the 1-minute chart gives the same POC / VAH / VAL.
 
 ## Market Lab (a second app, port 8820)

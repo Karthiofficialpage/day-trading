@@ -20,6 +20,7 @@ import type { OpeningSetup, ToolboxSettings } from "@/lib/toolbox"
 import { findBubbles, renderBubbles, type Flow } from "./footprint/bubbles"
 import { buildRows, findStacks, findZones, RULES, verdict, type FpCandle, type Level, type Reading, type Rules, type Zone } from "./footprint/model"
 import { renderFootprint } from "./footprint/view"
+import { dayOpenSetup } from "./opening"
 import { standingZones, type Signal, type Standing } from "./paper/auto"
 import { DAY_DEFAULTS, simulateDay, type DayCandle, type DayMessage, type DayPrefs, type Model } from "./paper/day"
 import { chartTime, renderDayTotals, renderTradeLines, type TradeLine } from "./paper/lines"
@@ -282,7 +283,10 @@ function readData(c: Tv, prev: Data | null): Data | null {
   const today = days.get(day) ?? []
   const oneMinute = res === "1"
   // the auto trader takes its levels from the lines even when they are not drawn
-  const setups = (s.opening || s.paper || s.day || (s.bubbles && s.buNear)) && intraday ? openingSetups(symbol, new Map([[day, today]]), oneMinute) : []
+  const fromOpen = s.levelFrom === "open"
+  const wanted = (s.opening || s.paper || s.day || (s.bubbles && s.buNear)) && intraday
+  const atOpen = wanted && fromOpen ? dayOpenSetup(today) : null
+  const setups = !wanted ? [] : fromOpen ? (atOpen ? [atOpen] : []) : openingSetups(symbol, new Map([[day, today]]), oneMinute)
   return {
     key, symbol, res, tz, day, bars, idx, times, interval, dayStart, nextStart: nextStart <= last ? nextStart : null,
     structure: (s.structure || s.orderBlocks) && bars.length >= 5 ? detectStructure(bars) : null,
@@ -290,7 +294,7 @@ function readData(c: Tv, prev: Data | null): Data | null {
     tpo: s.tpo && intraday && today.length ? buildProfiles(today) : [],
     va: s.va && intraday ? valueProfiles(days, s).filter((p) => Math.floor(p.start_chart / DAY) === day) : [],
     setups,
-    needOneMinute: (s.opening || (s.bubbles && s.buNear)) && intraday && !oneMinute && !setups.length,
+    needOneMinute: (s.opening || (s.bubbles && s.buNear)) && intraday && !fromOpen && !oneMinute && !setups.length,
   }
 }
 
@@ -494,7 +498,7 @@ function render(c: Tv) {
   }
   if (s.opening && d.setups.length) {
     out += renderOpeningLines(ctx, d.setups, {
-      enabled: true, combo: true, startLine: true, doji: true, levels: true, step: s.step, band: s.band, bandPts: s.bandPts,
+      enabled: true, combo: s.levelFrom !== "open", startLine: true, doji: true, levels: true, step: s.step, band: s.band, bandPts: s.bandPts,
       moves: s.moves, allDays: false, labels: s.levelLabels, bandLabels: false,
     })
   }
@@ -650,7 +654,7 @@ function readDay(c: Tv, st: ChartState) {
   const verdicts = new Map(fp.candles.map((k) => [k.time, verdict(k)]))
   const stacks = new Map(fp.candles.map((k) => [k.time, k.stacks]))
   const setup = d.setups[0]
-  const lines = setup?.start != null ? { start: setup.start, step: settings.step, band: settings.bandPts } : null
+  const lines = setup?.start != null ? { start: setup.start, step: settings.step, band: settings.bandPts, fromOpen: setup.source === "open" } : null
   const last = today[today.length - 1]
   const key = JSON.stringify([base.symbol, base.res, base.date, today.length, last?.close, fp.candles.filter((k) => !k.live).map((k) => [k.time, ...k.stacks.map((z) => `${z.bull}${z.bottom}-${z.top}`)]), lines, setup?.doji, dayPrefs, dayModel])
   if (st.day?.key === key) return

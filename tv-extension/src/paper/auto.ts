@@ -19,7 +19,7 @@
 import type { Stack, Verdict } from "../footprint/model.ts"
 import { chartDir, classify, close, fmtTime, open, quoteTime, resSeconds, round2, type AutoPrefs, type Instrument, type PaperState, type Quote, type Trade } from "./model.ts"
 
-export type Lines = { start: number; step: number; band: number }
+export type Lines = { start: number; step: number; band: number; fromOpen?: boolean }   // fromOpen: counted from the day's open
 export type Dir = 1 | -1
 export type Ohlc = { o: number; h: number; l: number; c: number }
 

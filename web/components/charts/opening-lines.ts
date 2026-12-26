@@ -150,7 +150,7 @@ export function renderOpeningLines(ctx: LayerCtx, setups: OpeningSetup[], opts: 
         if (!opts.startLine) continue
         // the starting line: a yellow double line, so it stands out from the other levels
         for (const dy of [-1.75, 1.75]) out += `<line x1="${x0}" x2="${x1}" y1="${y + dy}" y2="${y + dy}" stroke="${lineCol}" stroke-width="1.25"/>`
-        const how = s.source === "low" ? "1st candle low" : "1st candle high"
+        const how = s.source === "open" ? "day's open" : s.source === "low" ? "1st candle low" : "1st candle high"
         if (opts.labels) out += label(lx, y - 5, `Start ${fmt(L)} · ${how}`, lineCol, bg)
       } else {
         out += `<line x1="${x0}" x2="${x1}" y1="${y}" y2="${y}" stroke="${lineCol}" stroke-width="1.25"/>`

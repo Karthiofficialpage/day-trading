@@ -42,6 +42,7 @@ A bubble shows effort. The arrow shows the result.
 ## Settings to try
 
 - **Too many bubbles:** raise "Small from" to 85 or 90.
+- **Levels from the day's open:** set "Levels start from" to Day's open. The same 50-point levels and bands are then counted from the day's opening price instead of the starting line.
 - **Only our levels:** switch on "Only bubbles inside a level's band".
 - **Bubbles beside the candles:** set the place to "Candle high / low": red at the high, green and yellow at the low.
 - **More or fewer arrows:** "Break arrows for" All, Medium and large, or None.

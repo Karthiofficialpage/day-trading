@@ -111,12 +111,13 @@
   <section>
     <h2>Opening lines</h2>
     <div class="row"><label>Starting line and levels</label><span class="switch"><input type="checkbox" data-k="opening" /></span></div>
+    <div class="row sub-row"><label>Levels start from</label><select data-k="levelFrom" style="width: 136px"><option value="candles">Opening candles</option><option value="open">Day's open</option></select></div>
     <div class="row sub-row"><label>Points apart</label><input type="number" min="5" max="500" data-k="step" /></div>
     <div class="row sub-row"><label>Noise band ±</label><input type="number" min="0" max="200" data-k="bandPts" /></div>
     <div class="row sub-row"><label>Band shading</label><span class="switch"><input type="checkbox" data-k="band" /></span></div>
     <div class="row sub-row"><label>Real moves past a band</label><span class="switch"><input type="checkbox" data-k="moves" /></span></div>
     <div class="row sub-row"><label>Level labels</label><span class="switch"><input type="checkbox" data-k="levelLabels" /></span></div>
-    <div class="hint">Built from the 09:15 and 09:16 one-minute candles: open each day once on the 1-minute chart, and the lines then show on every timeframe.</div>
+    <div class="hint">Opening candles: built from the 09:15 and 09:16 one-minute candles, so open each day once on the 1-minute chart and the lines then show on every timeframe. Day's open: the 09:15 opening price, on any timeframe. Auto trades and Day results use the same levels.</div>
   </section>
 </main>
 <footer>Value area here counts each candle of the chart's timeframe. The Strategy Lab counts 1-minute candles, so use the 1-minute chart for the same levels.</footer>
