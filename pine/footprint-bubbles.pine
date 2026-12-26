@@ -1,0 +1,127 @@
+//@version=6
+// NSE Lab: Footprint bubbles
+// One bubble per unusually busy candle, placed at the price row that traded the most.
+//   Size    how unusual the candle is against the candles before it
+//   Colour  green = buying led, red = selling led, yellow = balanced
+// Also draws our opening lines (starting line, 50-point levels, +/-15 bands) for the last day.
+// Needs a TradingView plan with footprint data (Premium or Ultimate). The rules match tv-extension/src/footprint/bubbles.ts.
+indicator("NSE Lab: Footprint bubbles", "Bubbles", overlay = true, max_labels_count = 500, max_lines_count = 100, max_boxes_count = 100)
+
+// ---------- settings ----------
+G1 = "Bubbles"
+float  rowPts   = input.float(5, "Footprint row size (points)", minval = 0.01, group = G1, tooltip = "NIFTY: 5. An option's own chart: 0.5 to 1. Use the same as your Volume footprint chart to match it.")
+string measure  = input.string("Either", "Unusual by", ["Either", "Volume", "Delta"], group = G1, tooltip = "Volume: total traded. Delta: buys minus sells. Either: whichever is more unusual.")
+int    look     = input.int(100, "Compare with the last (candles)", minval = 10, maxval = 1000, group = G1)
+float  pSmall   = input.float(75, "Small bubble from (percentile)", minval = 0, maxval = 100, group = G1, tooltip = "75 = busier than 75% of the candles before it. Raise it for fewer bubbles.")
+float  pMedium  = input.float(90, "Medium from", minval = 0, maxval = 100, group = G1)
+float  pLarge   = input.float(97, "Large from", minval = 0, maxval = 100, group = G1)
+float  balanced = input.float(5, "Balanced when delta is under (% of volume)", minval = 0, maxval = 100, group = G1)
+string textMode = input.string("Volume", "Number in the bubble", ["Volume", "Delta", "Both", "None"], group = G1)
+color  buyCol   = input.color(color.new(#10b981, 30), "Buying", group = G1)
+color  sellCol  = input.color(color.new(#ef4444, 30), "Selling", group = G1)
+color  evenCol  = input.color(color.new(#eab308, 30), "Balanced", group = G1)
+
+G2 = "Opening lines"
+bool   showLines = input.bool(true, "Show the levels (last day)", group = G2)
+float  stepPts   = input.float(50, "Points apart", minval = 1, group = G2)
+float  bandPts   = input.float(15, "Band +/-", minval = 0, group = G2)
+bool   nearOnly  = input.bool(false, "Only bubbles inside a level's band", group = G2)
+
+// ---------- starting line: the 09:15 and 09:16 one-minute candles ----------
+// second candle green -> first candle's low; red -> first candle's high; a doji -> no lines that day
+[mT, mO, mH, mL, mC] = request.security_lower_tf(syminfo.tickerid, "1", [time, open, high, low, close], ignore_invalid_timeframe = true)
+var float o1 = na
+var float h1 = na
+var float l1 = na
+var float c1 = na
+var float start = na
+var float dayHi = na
+var float dayLo = na
+var int   dayT  = na
+if timeframe.change("D") or na(dayT)
+    o1 := na
+    h1 := na
+    l1 := na
+    c1 := na
+    start := na
+    dayHi := high
+    dayLo := low
+    dayT  := time
+dayHi := math.max(dayHi, high)
+dayLo := math.min(dayLo, low)
+int nMin = na(mT) ? 0 : array.size(mT)
+if nMin > 0 and timeframe.isintraday
+    for i = 0 to nMin - 1
+        int t = array.get(mT, i)
+        if hour(t, "Asia/Kolkata") == 9
+            int mm = minute(t, "Asia/Kolkata")
+            if mm == 15
+                o1 := array.get(mO, i)
+                h1 := array.get(mH, i)
+                l1 := array.get(mL, i)
+                c1 := array.get(mC, i)
+            // the second candle counts only once it has closed
+            if mm == 16 and not na(o1) and (i < nMin - 1 or barstate.isconfirmed)
+                float o2 = array.get(mO, i)
+                float c2 = array.get(mC, i)
+                start := c1 == o1 or c2 == o2 ? na : c2 > o2 ? l1 : h1
+
+// ---------- the footprint of this candle ----------
+int ticksPerRow = math.max(1, int(math.round(rowPts / syminfo.mintick)))
+footprint fp = request.footprint(ticksPerRow)
+float buyV = 0.0
+float sellV = 0.0
+float at = na
+var int seen = 0      // candles with a footprint so far: the first ones have nothing to be compared with
+if not na(fp)
+    seen += 1
+    buyV := fp.buy_volume()
+    sellV := fp.sell_volume()
+    volume_row busiest = fp.poc()
+    if not na(busiest)
+        at := (busiest.up_price() + busiest.down_price()) / 2
+float total = buyV + sellV
+float delta = buyV - sellV
+
+// ---------- how unusual it is ----------
+float rankV = ta.percentrank(total, look)
+float rankD = ta.percentrank(math.abs(delta), look)
+float rank = measure == "Volume" ? rankV : measure == "Delta" ? rankD : math.max(rankV, rankD)
+float level = na(start) ? na : start + math.round((at - start) / stepPts) * stepPts
+bool nearLevel = not na(level) and math.abs(at - level) <= bandPts
+bool show = seen > look and total > 0 and not na(at) and rank >= pSmall and (not nearOnly or nearLevel)
+int tier = not show ? 0 : rank >= pLarge ? 3 : rank >= pMedium ? 2 : 1
+color col = math.abs(delta) < total * balanced / 100 ? evenCol : delta > 0 ? buyCol : sellCol
+
+plotshape(tier == 1 ? at : na, "Small", shape.circle, location.absolute, col, size = size.small)
+plotshape(tier == 2 ? at : na, "Medium", shape.circle, location.absolute, col, size = size.normal)
+plotshape(tier == 3 ? at : na, "Large", shape.circle, location.absolute, col, size = size.large)
+
+// the number, and the details when you point at it (TradingView keeps the newest 500)
+if tier > 0
+    string v = str.tostring(total, format.volume)
+    string d = (delta > 0 ? "+" : "") + str.tostring(delta, format.volume)
+    string txt = textMode == "Volume" ? v : textMode == "Delta" ? d : textMode == "Both" ? v + "\n" + d : " "
+    string where = na(level) ? "" : "\n" + (nearLevel ? "At level " : "Nearest level ") + str.tostring(level, "#.00") + " (" + str.tostring(at - level, "+#.0;-#.0;0") + ")"
+    string tip = "Volume " + v + "\nBuy " + str.tostring(buyV, format.volume) + "  Sell " + str.tostring(sellV, format.volume) + "\nDelta " + d + " (" + str.tostring(100 * delta / total, "#") + "%)\nBusiest price " + str.tostring(at, "#.00") + "\nBusier than " + str.tostring(rank, "#") + "% of the last " + str.tostring(look) + " candles" + where
+    label.new(bar_index, at, txt, style = label.style_label_center, color = color.new(color.gray, 100), textcolor = chart.fg_color, size = size.tiny, tooltip = tip)
+
+// ---------- levels of the last day ----------
+var array<line> lines = array.new<line>()
+var array<box> bands = array.new<box>()
+if barstate.islast
+    for l in lines
+        line.delete(l)
+    for b in bands
+        box.delete(b)
+    array.clear(lines)
+    array.clear(bands)
+    if showLines and not na(start)
+        int lo = math.max(-20, int(math.floor((dayLo - start) / stepPts)) - 1)
+        int hi = math.min(20, int(math.ceil((dayHi - start) / stepPts)) + 1)
+        if lo <= hi
+            for k = lo to hi
+                float y = start + k * stepPts
+                array.push(lines, line.new(dayT, y, time_close, y, xloc = xloc.bar_time, extend = extend.right, color = #eab308, width = k == 0 ? 2 : 1))
+                if bandPts > 0
+                    array.push(bands, box.new(dayT, y + bandPts, time_close, y - bandPts, xloc = xloc.bar_time, extend = extend.right, border_color = color.new(#3b5bdb, 60), border_style = line.style_dotted, bgcolor = color.new(#64748b, 88)))

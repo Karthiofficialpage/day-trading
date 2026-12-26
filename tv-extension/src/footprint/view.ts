@@ -1,14 +1,10 @@
 /** The footprint as HTML (panel and popup) and as SVG over the chart. */
 import type { LayerCtx } from "@/components/charts/opening-lines"
 
+import { fmtVol } from "./format"
 import { verdict, type FpCandle, type Reading, type Zone } from "./model"
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`)
-export const fmtVol = (v: number) => {
-  const a = Math.abs(v), sign = v < 0 ? "−" : ""
-  const cut = (x: number, u: string) => sign + (x >= 100 ? x.toFixed(0) : x >= 10 ? x.toFixed(1) : x.toFixed(2)) + u
-  return a >= 1e6 ? cut(a / 1e6, "M") : a >= 1e3 ? cut(a / 1e3, "K") : sign + String(+a.toFixed(2))
-}
 const px = (v: number) => v.toFixed(2)
 const trim = (v: number) => String(+v.toFixed(2))
 const signed = (v: number) => `<span class="${v > 0 ? "up" : v < 0 ? "down" : ""}">${v > 0 ? "+" : ""}${fmtVol(v)}</span>`

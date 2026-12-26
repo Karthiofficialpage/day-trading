@@ -76,6 +76,22 @@
     <div class="hint">Needs the chart type set to Volume footprint. The ratio, stacked count, minimal volume and ignore zeros come from that chart's own settings.</div>
   </section>
   <section>
+    <h2>Footprint bubbles</h2>
+    <div class="row"><label>Bubbles on busy candles</label><span class="switch"><input type="checkbox" data-k="bubbles" /></span></div>
+    <div class="row sub-row"><label>Unusual by</label>
+      <select data-k="buMeasure"><option value="either">Either</option><option value="volume">Volume</option><option value="delta">Delta</option></select></div>
+    <div class="row sub-row"><label>Number shown</label>
+      <select data-k="buLabel"><option value="volume">Volume</option><option value="delta">Delta</option><option value="both">Both</option><option value="none">None</option></select></div>
+    <div class="row sub-row"><label>Only at the opening lines' levels</label><span class="switch"><input type="checkbox" data-k="buNear" /></span></div>
+    <div class="row sub-row"><label>Small from (percentile)</label><input type="number" min="1" max="100" data-k="buSmall" /></div>
+    <div class="row sub-row"><label>Medium from</label><input type="number" min="1" max="100" data-k="buMedium" /></div>
+    <div class="row sub-row"><label>Large from</label><input type="number" min="1" max="100" data-k="buLarge" /></div>
+    <div class="row sub-row"><label>Compare with last (candles)</label><input type="number" min="10" max="1000" data-k="buLook" /></div>
+    <div class="row sub-row"><label>Balanced under (delta %)</label><input type="number" min="0.1" max="100" step="any" data-k="buBalanced" /></div>
+    <div class="row sub-row"><label>Bubble size %</label><input type="number" min="30" max="300" data-k="buSize" /></div>
+    <div class="hint">Green: buying led. Red: selling led. Yellow: balanced. Each sits at the candle's busiest price; the bigger it is, the more unusual the candle. Raise "Small from" for fewer. Needs the Volume footprint chart type, here or on another chart of the layout with the same symbol and timeframe.</div>
+  </section>
+  <section>
     <h2>Value area</h2>
     <div class="row"><label>POC / VAH / VAL</label><span class="switch"><input type="checkbox" data-k="va" /></span></div>
     <div class="row sub-row"><label>Profile</label>

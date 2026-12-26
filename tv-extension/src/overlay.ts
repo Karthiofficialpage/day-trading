@@ -17,6 +17,7 @@ import { renderValueArea, type ValueProfile } from "@/components/charts/value-ar
 import type { Bar } from "@/lib/api"
 import type { OpeningSetup, ToolboxSettings } from "@/lib/toolbox"
 
+import { findBubbles, renderBubbles, type Flow } from "./footprint/bubbles"
 import { buildRows, findStacks, findZones, RULES, verdict, type FpCandle, type Level, type Reading, type Rules, type Zone } from "./footprint/model"
 import { renderFootprint } from "./footprint/view"
 import { standingZones, type Signal, type Standing } from "./paper/auto"
@@ -33,13 +34,13 @@ const LIGHT: Record<string, string> = {
   "--profit": "oklch(0.6 0.15 155)", "--loss": "oklch(0.6 0.21 25)", "--choch": "oklch(0.6 0.19 45)",
   "--value": "oklch(0.58 0.17 295)", "--level": "oklch(0.76 0.17 88)", "--band": "oklch(0.62 0.04 250)",
   "--band-line": "oklch(0.42 0.15 262)", "--buy": "oklch(0.55 0.19 260)", "--sell": "oklch(0.64 0.2 40)",
-  "--chart-3": "oklch(0.444 0.011 73.639)", "--muted-foreground": "oklch(0.553 0.013 58.071)", "--background": "oklch(1 0 0)",
+  "--chart-3": "oklch(0.444 0.011 73.639)", "--muted-foreground": "oklch(0.553 0.013 58.071)", "--background": "oklch(1 0 0)", "--foreground": "oklch(0.147 0.004 49.25)",
 }
 const DARK: Record<string, string> = {
   "--profit": "oklch(0.72 0.16 155)", "--loss": "oklch(0.68 0.19 25)", "--choch": "oklch(0.72 0.17 50)",
   "--value": "oklch(0.72 0.14 295)", "--level": "oklch(0.87 0.17 95)", "--band": "oklch(0.68 0.04 250)",
   "--band-line": "oklch(0.6 0.16 262)", "--buy": "oklch(0.62 0.18 260)", "--sell": "oklch(0.68 0.18 45)",
-  "--chart-3": "oklch(0.444 0.011 73.639)", "--muted-foreground": "oklch(0.709 0.01 56.259)", "--background": "oklch(0.147 0.004 49.25)",
+  "--chart-3": "oklch(0.444 0.011 73.639)", "--muted-foreground": "oklch(0.709 0.01 56.259)", "--background": "oklch(0.147 0.004 49.25)", "--foreground": "oklch(0.985 0.001 106.423)",
 }
 const palette = () => (document.documentElement.classList.contains("theme-dark") ? DARK : LIGHT)
 
@@ -281,7 +282,7 @@ function readData(c: Tv, prev: Data | null): Data | null {
   const today = days.get(day) ?? []
   const oneMinute = res === "1"
   // the auto trader takes its levels from the lines even when they are not drawn
-  const setups = (s.opening || s.paper || s.day) && intraday ? openingSetups(symbol, new Map([[day, today]]), oneMinute) : []
+  const setups = (s.opening || s.paper || s.day || (s.bubbles && s.buNear)) && intraday ? openingSetups(symbol, new Map([[day, today]]), oneMinute) : []
   return {
     key, symbol, res, tz, day, bars, idx, times, interval, dayStart, nextStart: nextStart <= last ? nextStart : null,
     structure: (s.structure || s.orderBlocks) && bars.length >= 5 ? detectStructure(bars) : null,
@@ -289,12 +290,12 @@ function readData(c: Tv, prev: Data | null): Data | null {
     tpo: s.tpo && intraday && today.length ? buildProfiles(today) : [],
     va: s.va && intraday ? valueProfiles(days, s).filter((p) => Math.floor(p.start_chart / DAY) === day) : [],
     setups,
-    needOneMinute: s.opening && intraday && !oneMinute && !setups.length,
+    needOneMinute: (s.opening || (s.bubbles && s.buNear)) && intraday && !oneMinute && !setups.length,
   }
 }
 
 // ---------- volume footprint: TradingView's own rows, read from the chart's footprint study ----------
-type Footprint = { at: number; key: string; sig: string; state: Reading["state"]; candles: FpCandle[]; zones: Zone[]; rules: Rules; method: string | null; closed: Signal["candle"] }
+type Footprint = { at: number; key: string; sig: string; state: Reading["state"]; candles: FpCandle[]; before: Flow[]; zones: Zone[]; rules: Rules; method: string | null; closed: Signal["candle"] }
 
 /** The study behind the Volume footprint chart type, if this chart is one. */
 function footprintStudy(c: Tv): Tv | null {
@@ -311,10 +312,10 @@ function footprintStudy(c: Tv): Tv | null {
  * the layout with the same symbol and timeframe, so a plain candle chart can show the zones too.
  */
 function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null {
-  if (!settings.footprint) return null
+  if (!settings.footprint && !settings.bubbles) return null
   const now = Date.now()
   if (prev && prev.key === d.key && now - prev.at < 500) return prev
-  const empty = (state: Reading["state"]): Footprint => ({ at: now, key: d.key, sig: state, state, candles: [], zones: [], rules: RULES, method: null, closed: null })
+  const empty = (state: Reading["state"]): Footprint => ({ at: now, key: d.key, sig: state, state, candles: [], before: [], zones: [], rules: RULES, method: null, closed: null })
   if (d.interval >= DAY) return empty("intraday")
   const src = [c, ...charts()].find((x) => {
     try { return (x === c || (String(x.symbol()) === d.symbol && String(x.resolution()) === d.res)) && footprintStudy(x) } catch { return false }
@@ -333,11 +334,17 @@ function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null
   const lastIdx = bs.lastIndex()
   let liveTime: number | null = null
   const candles: FpCandle[] = []
+  const before: Flow[] = []      // earlier days, for the bubbles to compare with
   let closed: Signal["candle"] = null      // the newest closed candle, if it is the last or last but one on the chart
   study.graphics().footprints().forEach((set: Tv) => set.forEach((f: Tv) => {
     const v = bs.valueAt(f.index)
     if (!v || !f.levels?.length) return
     const time = v[0] + tzOffset(d.tz, v[0])
+    if (Math.floor(time / DAY) < d.day && settings.bubbles) {
+      let b = 0, s = 0
+      for (const l of f.levels as Level[]) { b += l.buyVolume || 0; s += l.sellVolume || 0 }
+      before.push({ time, total: b + s, delta: b - s })
+    }
     if (Math.floor(time / DAY) !== d.day) return
     const live = f.index === lastIdx && now / 1000 < v[0] + d.interval
     if (live) liveTime = time
@@ -352,6 +359,7 @@ function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null
   }))
   if (!candles.length) return empty("loading")
   candles.sort((a, b) => a.time - b.time)
+  before.sort((a, b) => a.time - b.time)
   const today = d.bars.filter((b) => Math.floor(b.time / DAY) === d.day)
   // TradingView only sends its CVD with the summary table on; from the open, the running delta is the same sum
   if (candles[0].time === today[0]?.time && candles.length === today.length) {
@@ -360,11 +368,11 @@ function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null
   }
   const zones = findZones(candles, today, liveTime)
   const last = candles[candles.length - 1]
-  const sig = [candles.length, rowSize, JSON.stringify(rules), last.time, last.live, last.buy, last.sell, last.rows.length,
+  const sig = [candles.length, before.length, rowSize, JSON.stringify(rules), last.time, last.live, last.buy, last.sell, last.rows.length,
     zones.map((z) => `${z.time},${z.bull},${z.bottom},${z.top},${z.brokenAt},${z.live}`).join(";")].join("|")
   let method: string | null = null
   try { method = study.volumeSideMethod().value() } catch {}
-  return { at: now, key: d.key, sig, state: "ok", candles, zones, rules, method, closed }
+  return { at: now, key: d.key, sig, state: "ok", candles, before, zones, rules, method, closed }
 }
 
 function mapper(c: Tv, d: Data) {
@@ -500,8 +508,17 @@ function render(c: Tv) {
       bull: col("--profit"), bear: col("--loss"), choch_: col("--choch"), muted: col("--muted-foreground"), bg: col("--background"),
     }, since)
   }
-  if (st.fp?.candles.length) {
+  if (s.footprint && st.fp?.candles.length) {
     out += renderFootprint(ctx, st.fp.candles, st.fp.zones, m.spacing, { zones: s.fpZones, hideBroken: s.fpHideBroken, rows: s.fpRows })
+  }
+  if (s.bubbles && st.fp?.candles.length) {
+    const start = d.setups[0]?.start
+    // "only at the levels" with no starting line (a doji opening, or not known yet): nothing to be near to
+    const found = s.buNear && start == null ? [] : findBubbles(st.fp.candles, st.fp.before, {
+      measure: s.buMeasure, look: s.buLook, small: s.buSmall, medium: s.buMedium, large: s.buLarge, balanced: s.buBalanced,
+      near: s.buNear && start != null ? { start, step: s.step, band: s.bandPts } : null,
+    })
+    out += renderBubbles(ctx, found, { size: s.buSize, label: s.buLabel })
   }
   // everything stays inside the active day's strip, so nothing spills onto the days around it
   const x0 = Math.max(0, m.left), x1 = Math.min(w, m.right)
@@ -511,6 +528,7 @@ function render(c: Tv) {
   let labels = ""
   if (x1 - x0 > 60) labels += tag(x0 + 6, h - 22, `NSE Lab · ${dayName(d.day)}`)
   if (d.needOneMinute) labels += tag(8, h - 8, "NSE Lab · opening lines: open this day once on the 1-minute chart")
+  if (s.bubbles && st.fp?.state === "need-footprint") labels += tag(8, h - 36, "NSE Lab · bubbles: set the chart type to Volume footprint")
   st.svg.setAttribute("width", String(w))
   st.svg.setAttribute("height", String(h))
   st.svg.setAttribute("viewBox", `0 0 ${w} ${h}`)

@@ -8,6 +8,8 @@ export type Settings = {
   fvg: boolean; fvgHideFilled: boolean
   tpo: boolean
   footprint: boolean; fpZones: boolean; fpHideBroken: boolean; fpRows: boolean; fpPanel: boolean   // src/footprint/
+  bubbles: boolean; buMeasure: "either" | "volume" | "delta"; buLabel: "volume" | "delta" | "both" | "none"; buNear: boolean   // src/footprint/bubbles.ts
+  buLook: number; buSmall: number; buMedium: number; buLarge: number; buBalanced: number; buSize: number
   va: boolean; vaMode: "prev_day" | "developing"; vaLines: boolean; vaBars: boolean; vaBucket: number; vaPct: number
   opening: boolean; step: number; bandPts: number; band: boolean; moves: boolean; levelLabels: boolean
 }
@@ -21,6 +23,8 @@ export const DEFAULTS: Settings = {
   fvg: false, fvgHideFilled: true,
   tpo: false,
   footprint: true, fpZones: true, fpHideBroken: true, fpRows: false, fpPanel: true,
+  bubbles: true, buMeasure: "either", buLabel: "volume", buNear: false,
+  buLook: 100, buSmall: 75, buMedium: 90, buLarge: 97, buBalanced: 5, buSize: 100,
   va: true, vaMode: "prev_day", vaLines: true, vaBars: true, vaBucket: 5, vaPct: 70,
   opening: true, step: 50, bandPts: 15, band: true, moves: true, levelLabels: true,
 }
