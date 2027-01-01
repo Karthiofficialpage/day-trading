@@ -7,7 +7,7 @@ export type Settings = {
   orderBlocks: boolean; obHideBroken: boolean
   fvg: boolean; fvgHideFilled: boolean
   tpo: boolean
-  footprint: boolean; fpZones: boolean; fpHideBroken: boolean; fpRows: boolean; fpPanel: boolean   // src/footprint/
+  footprint: boolean; fpZones: boolean; fpHideBroken: boolean; fpRows: boolean; fpDelta: boolean; fpPanel: boolean   // src/footprint/
   bubbles: boolean; buMeasure: "either" | "volume" | "delta"; buLabel: "volume" | "delta" | "both" | "none"; buNear: boolean; buPlace: "strong" | "edge" | "poc"; buArrows: "big" | "all" | "off"; buThree: boolean; buWait: number   // src/footprint/bubbles.ts
   buLook: number; buSmall: number; buMedium: number; buLarge: number; buBalanced: number; buSize: number
   va: boolean; vaMode: "prev_day" | "developing"; vaLines: boolean; vaBars: boolean; vaBucket: number; vaPct: number
@@ -22,7 +22,7 @@ export const DEFAULTS: Settings = {
   orderBlocks: true, obHideBroken: true,
   fvg: false, fvgHideFilled: true,
   tpo: false,
-  footprint: true, fpZones: true, fpHideBroken: true, fpRows: false, fpPanel: true,
+  footprint: true, fpZones: true, fpHideBroken: true, fpRows: false, fpDelta: true, fpPanel: true,
   bubbles: true, buMeasure: "either", buLabel: "volume", buNear: false, buPlace: "strong", buArrows: "big", buThree: true, buWait: 12,
   buLook: 100, buSmall: 75, buMedium: 90, buLarge: 97, buBalanced: 5, buSize: 100,
   va: true, vaMode: "prev_day", vaLines: true, vaBars: true, vaBucket: 5, vaPct: 70,

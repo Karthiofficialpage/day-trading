@@ -18,6 +18,7 @@ import type { Bar } from "@/lib/api"
 import type { OpeningSetup, ToolboxSettings } from "@/lib/toolbox"
 
 import { findBubbles, renderBubbles, type Flow } from "./footprint/bubbles"
+import { DELTA_ROW, renderDeltaRow } from "./footprint/delta"
 import { buildRows, findStacks, findZones, RULES, verdict, type FpCandle, type Level, type Reading, type Rules, type Zone } from "./footprint/model"
 import { renderFootprint } from "./footprint/view"
 import { dayOpenSetup } from "./opening"
@@ -524,15 +525,18 @@ function render(c: Tv) {
     })
     out += renderBubbles(ctx, found, { size: s.buSize, label: s.buLabel, arrows: s.buArrows })
   }
+  const deltaRow = s.footprint && s.fpDelta && !!st.fp?.candles.length
+  if (deltaRow) out += renderDeltaRow(ctx, st.fp!.candles, m.spacing)
   // everything stays inside the active day's strip, so nothing spills onto the days around it
   const x0 = Math.max(0, m.left), x1 = Math.min(w, m.right)
   const muted = col("--muted-foreground"), bg = col("--background")
   const tag = (x: number, y: number, t: string) =>
     `<text x="${x}" y="${y}" font-size="10" font-family="Inter, system-ui" fill="${muted}" paint-order="stroke" stroke="${bg}" stroke-width="3">${t}</text>`
   let labels = ""
-  if (x1 - x0 > 60) labels += tag(x0 + 6, h - 22, `NSE Lab · ${dayName(d.day)}`)
-  if (d.needOneMinute) labels += tag(8, h - 8, "NSE Lab · opening lines: open this day once on the 1-minute chart")
-  if (s.bubbles && st.fp?.state === "need-footprint") labels += tag(8, h - 36, "NSE Lab · bubbles: set the chart type to Volume footprint")
+  const foot = h - (deltaRow ? DELTA_ROW : 0)   // the tags sit above the row
+  if (x1 - x0 > 60) labels += tag(x0 + 6, foot - 22, `NSE Lab · ${dayName(d.day)}${deltaRow ? " · bottom row: Delta ÷ Volume %" : ""}`)
+  if (d.needOneMinute) labels += tag(8, foot - 8, "NSE Lab · opening lines: open this day once on the 1-minute chart")
+  if (s.bubbles && st.fp?.state === "need-footprint") labels += tag(8, foot - 36, "NSE Lab · bubbles: set the chart type to Volume footprint")
   st.svg.setAttribute("width", String(w))
   st.svg.setAttribute("height", String(h))
   st.svg.setAttribute("viewBox", `0 0 ${w} ${h}`)
