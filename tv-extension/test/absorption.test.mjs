@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import { findAbsorption, renderAbsorption } from "../src/footprint/absorption.ts"
+import { findAbsorption, renderAbsorption, renderAbsorptionTags } from "../src/footprint/absorption.ts"
 
 const R = { minPct: 20, minVolume: 1 }
 const before = Array.from({ length: 20 }, (_, i) => ({ time: i, total: 1000, delta: 0 }))
@@ -37,4 +37,11 @@ test("selling absorbed is drawn under the candle, buying absorbed above it", () 
   assert.match(draw(C(-30, 108), 88), /M100 905 .*--profit.*Selling absorbed.*−30\.0%/)
   assert.match(draw(C(30, 102), 88), /M100 885 .*--loss.*Buying absorbed.*\+30\.0%/)
   assert.doesNotMatch(draw(C(30, 102), 10), /<text/)
+})
+test("the % row gets the same mark on top of the candle's box", () => {
+  const ctx = { toX: (t) => t, toY: () => null, w: 500, h: 1000, col: (v) => v }
+  const draw = (c, spacing) => renderAbsorptionTags(ctx, findAbsorption([c], before, R), spacing)
+  assert.match(draw(C(-30, 108), 80), /y="981".*--profit.*y="976".*>▲ Absorbed</)
+  assert.match(draw(C(30, 102), 40), /--loss.*>▼</)
+  assert.equal(draw(C(30, 108), 80), "")
 })

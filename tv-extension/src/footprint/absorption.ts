@@ -8,7 +8,7 @@
 import type { LayerCtx } from "@/components/charts/opening-lines"
 
 import type { Flow } from "./bubbles"
-import { deltaPct, fmtPct } from "./delta.ts"
+import { DELTA_ROW, deltaPct, fmtPct } from "./delta.ts"
 import type { FpCandle } from "./model"
 
 export type AbsorptionRules = { minPct: number; minVolume: number }
@@ -51,6 +51,24 @@ export function renderAbsorption(ctx: LayerCtx, marks: Absorption[], spacing: nu
       const y = under ? tip + 21 + i * 12 : tip - 13 - (lines.length - 1 - i) * 12
       out += `<text x="${x}" y="${y}" text-anchor="middle" font-size="10" font-weight="600" font-family="Inter, system-ui" fill="${fill}" paint-order="stroke" stroke="${col("--background")}" stroke-width="3">${t}</text>`
     })
+  }
+  return out
+}
+
+export const TAG_ROW = 14   // px above the % row
+
+/** The same marks on the Delta ÷ Volume % row: the candle's box gets an outline, with the mark on top of it. */
+export function renderAbsorptionTags(ctx: LayerCtx, marks: Absorption[], spacing: number): string {
+  const { toX, w, h, col } = ctx
+  const y = h - DELTA_ROW
+  let out = ""
+  for (const m of marks) {
+    const x = toX(m.time)
+    if (x == null || x < -spacing || x > w + spacing) continue
+    const under = m.side === "selling"
+    const fill = col(under ? "--profit" : "--loss")
+    out += `<rect x="${x - spacing / 2 + 0.5}" y="${y + 1}" width="${Math.max(1, spacing - 2)}" height="${DELTA_ROW - 2}" fill="none" stroke="${fill}" stroke-width="2"/>`
+    out += `<text x="${x}" y="${y - 4}" text-anchor="middle" font-size="10" font-weight="600" font-family="Inter, system-ui" fill="${fill}" paint-order="stroke" stroke="${col("--background")}" stroke-width="3">${under ? "▲" : "▼"}${spacing >= 66 ? " Absorbed" : ""}</text>`
   }
   return out
 }
