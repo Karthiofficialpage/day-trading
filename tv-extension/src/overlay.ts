@@ -17,6 +17,7 @@ import { renderValueArea, type ValueProfile } from "@/components/charts/value-ar
 import type { Bar } from "@/lib/api"
 import type { OpeningSetup, ToolboxSettings } from "@/lib/toolbox"
 
+import { findAbsorption, renderAbsorption } from "./footprint/absorption"
 import { findBubbles, renderBubbles, type Flow } from "./footprint/bubbles"
 import { DELTA_ROW, renderDeltaRow } from "./footprint/delta"
 import { buildRows, findStacks, findZones, RULES, verdict, type FpCandle, type Level, type Reading, type Rules, type Zone } from "./footprint/model"
@@ -317,7 +318,7 @@ function footprintStudy(c: Tv): Tv | null {
  * the layout with the same symbol and timeframe, so a plain candle chart can show the zones too.
  */
 function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null {
-  if (!settings.footprint && !settings.bubbles) return null
+  if (!settings.footprint && !settings.bubbles && !settings.absorption) return null
   const now = Date.now()
   if (prev && prev.key === d.key && now - prev.at < 500) return prev
   const empty = (state: Reading["state"]): Footprint => ({ at: now, key: d.key, sig: state, state, candles: [], before: [], zones: [], rules: RULES, method: null, closed: null })
@@ -339,13 +340,13 @@ function readFootprint(c: Tv, d: Data, prev: Footprint | null): Footprint | null
   const lastIdx = bs.lastIndex()
   let liveTime: number | null = null
   const candles: FpCandle[] = []
-  const before: Flow[] = []      // earlier days, for the bubbles to compare with
+  const before: Flow[] = []      // earlier days, for the bubbles and absorption to compare with
   let closed: Signal["candle"] = null      // the newest closed candle, if it is the last or last but one on the chart
   study.graphics().footprints().forEach((set: Tv) => set.forEach((f: Tv) => {
     const v = bs.valueAt(f.index)
     if (!v || !f.levels?.length) return
     const time = v[0] + tzOffset(d.tz, v[0])
-    if (Math.floor(time / DAY) < d.day && settings.bubbles) {
+    if (Math.floor(time / DAY) < d.day && (settings.bubbles || settings.absorption)) {
       let b = 0, s = 0
       for (const l of f.levels as Level[]) { b += l.buyVolume || 0; s += l.sellVolume || 0 }
       before.push({ time, total: b + s, delta: b - s })
@@ -525,6 +526,9 @@ function render(c: Tv) {
     })
     out += renderBubbles(ctx, found, { size: s.buSize, label: s.buLabel, arrows: s.buArrows })
   }
+  if (s.absorption && st.fp?.candles.length) {
+    out += renderAbsorption(ctx, findAbsorption(st.fp.candles, st.fp.before, { minPct: s.abPct, minVolume: s.abVolume }), m.spacing)
+  }
   const deltaRow = s.footprint && s.fpDelta && !!st.fp?.candles.length
   if (deltaRow) out += renderDeltaRow(ctx, st.fp!.candles, m.spacing)
   // everything stays inside the active day's strip, so nothing spills onto the days around it
@@ -536,7 +540,7 @@ function render(c: Tv) {
   const foot = h - (deltaRow ? DELTA_ROW : 0)   // the tags sit above the row
   if (x1 - x0 > 60) labels += tag(x0 + 6, foot - 22, `NSE Lab · ${dayName(d.day)}${deltaRow ? " · bottom row: Delta ÷ Volume %" : ""}`)
   if (d.needOneMinute) labels += tag(8, foot - 8, "NSE Lab · opening lines: open this day once on the 1-minute chart")
-  if (s.bubbles && st.fp?.state === "need-footprint") labels += tag(8, foot - 36, "NSE Lab · bubbles: set the chart type to Volume footprint")
+  if ((s.bubbles || s.absorption) && st.fp?.state === "need-footprint") labels += tag(8, foot - 36, "NSE Lab · bubbles and absorption: set the chart type to Volume footprint")
   st.svg.setAttribute("width", String(w))
   st.svg.setAttribute("height", String(h))
   st.svg.setAttribute("viewBox", `0 0 ${w} ${h}`)

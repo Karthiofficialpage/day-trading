@@ -77,6 +77,13 @@
     <div class="hint">Needs the chart type set to Volume footprint. The ratio, stacked count, minimal volume and ignore zeros come from that chart's own settings.</div>
   </section>
   <section>
+    <h2>Absorption</h2>
+    <div class="row"><label>Buying / selling absorbed</label><span class="switch"><input type="checkbox" data-k="absorption" /></span></div>
+    <div class="row sub-row"><label>Delta ÷ Volume from (%)</label><input type="number" min="1" max="100" step="any" data-k="abPct" /></div>
+    <div class="row sub-row"><label>Volume from (× average)</label><input type="number" min="0.1" max="10" step="any" data-k="abVolume" /></div>
+    <div class="hint">Selling absorbed (green, under the candle): sellers led by at least this %, but the candle closed in its upper half. Buying absorbed (red, above it): buyers led, but it closed in its lower half. Volume is compared with the 20 candles before. Closed candles only. Raise the numbers for fewer marks. Needs the Volume footprint chart type.</div>
+  </section>
+  <section>
     <h2>Footprint bubbles</h2>
     <div class="row"><label>Bubbles on busy candles</label><span class="switch"><input type="checkbox" data-k="bubbles" /></span></div>
     <div class="row sub-row"><label>Unusual by</label>
