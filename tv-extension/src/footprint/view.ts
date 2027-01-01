@@ -1,6 +1,7 @@
 /** The footprint as HTML (panel and popup) and as SVG over the chart. */
 import type { LayerCtx } from "@/components/charts/opening-lines"
 
+import { deltaPct, fmtPct } from "./delta"
 import { fmtVol } from "./format"
 import { verdict, type FpCandle, type Reading, type Zone } from "./model"
 
@@ -23,11 +24,13 @@ export function readingHtml(r: Reading | null, maxRows = 24): string {
   if (r.state !== "ok" || !r.candle) return `<p class="fp-note">${WAITING[r.state === "ok" ? "loading" : r.state]}</p>`
   const c = r.candle
   const v = verdict(c)
+  const pct = deltaPct(c)
   const singles = (k: "buyImb" | "sellImb") => c.rows.filter((x) => x[k]).length
   return `<div class="fp-top"><b class="${v === "buy" ? "up" : v === "sell" ? "down" : ""}">${TITLES[v]}</b>
       <span class="fp-muted">${hhmm(c.time)} · ${c.live ? "forming" : "closed"}</span></div>
     <div class="fp-muted">${singles("buyImb")} buy and ${singles("sellImb")} sell rows past ${r.rules.ratioPct}%; ${Math.max(2, r.rules.stacked)} in a row make a zone</div>
     <div class="fp-stats"><span>Delta ${signed(c.delta)}</span><span>Volume ${fmtVol(c.buy + c.sell)}</span>${c.cvd == null ? "" : `<span>CVD ${signed(c.cvd)}</span>`}</div>
+    ${pct == null ? "" : `<div class="fp-stats"><span>Delta ÷ Volume</span><b class="${pct > 0 ? "up" : pct < 0 ? "down" : ""}">${fmtPct(pct)}</b></div>`}
     ${ladder(c, maxRows)}
     ${r.zones.length ? `<div class="fp-zones">${r.zones.slice(0, 4).map((z) =>
       `<div><span class="${z.bull ? "up" : "down"}">${z.bull ? "Buy" : "Sell"} zone ×${z.rows}</span><span>${trim(z.bottom)} – ${trim(z.top)}</span><span class="fp-muted">${hhmm(z.time)}</span></div>`).join("")}</div>` : ""}
